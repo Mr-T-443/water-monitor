@@ -18,10 +18,10 @@
                                         ▼
                        ESP-07 Bridge (node_water_monitor)
                       - Splices temperature-compensated TDS into probes.tds
-                      - Evaluates Schmitt wet/dry hysteresis -> wlvl (0..5 | null)
-                      - Maps ultrasonic mm -> ulvl (0..5 | null) when configured
-                      - Publishes 3 independent MQTT streams + ESP-NOW fallback
-                      - Subscribes to .../node_water_monitor/cmd
+                       - Evaluates Schmitt wet/dry hysteresis -> wlvl (0..5 | null)
+                       - Maps ultrasonic mm -> ulvl (0..5 | null) when configured
+                       - Publishes /leonardo, /watlvl, /esp8266, /mac + ESP-NOW fallback
+                       - Subscribes to .../node_water_monitor/cmd & pump .../mac
                                         │
                    ┌────────────────────┴────────────────────┐
                    ▼                                         ▼
@@ -30,10 +30,10 @@
                    │                                         │
       ┌────────────┴────────────┐                            │
       ▼                         ▼                            ▼
-Web Dashboard / Clients    ESP-12F Pump Controller (node_pump_controller)
-(Sub: water_monitor/#      - Sub: .../node_water_monitor/watlvl & .../cmd
- Pub: .../cmd)             - Pub: .../node_pump_controller/telemetry
-                           - Arbitrates MQTT (primary) vs ESP-NOW (fallback)
+Web Dashboard (On-Demand)  ESP-12F Pump Controller (node_pump_controller)
+(Sub explicit 8 topics     - Sub: .../watlvl, monitor .../mac & pump .../cmd
+ only while visible;       - Pub: .../telemetry, /events, /mac, /fill_history
+ Pub: .../cmd)             - Arbitrates MQTT (primary) vs ESP-NOW (fallback)
 ```
 
 ---
@@ -56,7 +56,7 @@ All embedded nodes attempt brokers in strict priority order:
 | **Keepalive** | `15 s` | `25–30 s` recommended |
 | **Default Username** | `YOUR_USER` | `YOUR_USER` (override via UI settings / `localStorage`) |
 | **Default Password** | `YOUR_PASSWORD` | `YOUR_PASSWORD` (override via UI settings / `localStorage`) |
-| **Recommended Subscribe** | Topic-specific | `water_monitor/#` (or per-node `<base>/#`) |
+| **Recommended Subscribe** | Topic-specific | Explicit topic list (on-demand connect/subscribe only when page is visible) |
 
 ### 2.3 Browser Constraints & Wire Format Notes
 - **Mixed-Content Policy:** Browsers block insecure `ws://` connections when a page is served over `https://`. Open static dashboards via `file://` or `http://`, or terminate TLS with `wss://`.
@@ -72,10 +72,12 @@ All embedded nodes attempt brokers in strict priority order:
 | `water_monitor/node_water_monitor/leonardo` | **PUB** | ESP-07 (`node_water_monitor`) | Dashboard, monitors | `0` | `false` | Every `4 s` | None |
 | `water_monitor/node_water_monitor/watlvl` | **PUB** | ESP-07 (`node_water_monitor`) | Pump controller, Dashboard | `0` | `true` | Every `4 s` | None |
 | `water_monitor/node_water_monitor/esp8266` | **PUB** | ESP-07 (`node_water_monitor`) | Dashboard | `0` (LWT `1`) | `true` | Every `4 s` | `{}\n` (retained) |
+| `water_monitor/node_water_monitor/mac` | **PUB** | ESP-07 (`node_water_monitor`) | ESP-12F (`node_pump_controller`), Dashboard | `0` | `true` | Startup / reconnect | None |
 | `water_monitor/node_water_monitor/cmd` | **SUB** | Dashboard / operator | ESP-07 (`node_water_monitor`) | `0` | `false` | On demand | N/A |
 | `water_monitor/node_pump_controller/telemetry` | **PUB** | ESP-12F (`node_pump_controller`) | Dashboard | `0` (LWT `1`) | `true` | Every `4 s` | `{}\n` (retained) |
 | `water_monitor/node_pump_controller/events` | **PUB** | ESP-12F (`node_pump_controller`) | Dashboard, monitors | `0` | `false` | On event | None |
-| `water_monitor/node_pump_controller/mac` | **PUB** | ESP-12F (`node_pump_controller`) | ESP-07 (`node_water_monitor`) | `0` | `true` | Startup / reconnect | None |
+| `water_monitor/node_pump_controller/mac` | **PUB** | ESP-12F (`node_pump_controller`) | ESP-07 (`node_water_monitor`), Dashboard | `0` | `true` | Startup / reconnect | None |
+| `water_monitor/node_pump_controller/fill_history` | **PUB** | ESP-12F (`node_pump_controller`) | Dashboard (on-demand) | `0` | `true` | On change, 12 AM IST reset, boot, or `fill_history` cmd | None |
 | `water_monitor/node_pump_controller/cmd` | **SUB** | Dashboard / operator | ESP-12F (`node_pump_controller`) | `0` | `false` | On demand | N/A |
 
 ### 3.1 How Command Responses Work (No Separate `/ack` Topic)
@@ -85,6 +87,7 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 - **`cfg`:** `watlvl.wlvl`, `watlvl.ulvl`, and `probes.tds` immediately reflect the new thresholds/geometry on subsequent `4 s` frames.
 - **Water node `reboot`:** ESP-07 forwards `{"cmd":"reboot"}\n` to Leonardo over UART1 (ESP-07 stays online); Leonardo pauses briefly, then `leonardo.up` resets near `0` and `leonardo.rbt` resets near `604800`.
 - **Pump `pump_on` / `pump_off`:** `node_pump_controller/telemetry` updates `pump` and `reason` on the next `4 s` tick (mode changes are controlled strictly by the physical `A0` switch).
+- **Pump `fill_history` / `get_fill_history`:** ESP-12F immediately publishes the current daily RAM `0 -> 5` log snapshot (including live elapsed time for any active `0 -> 5` fill) to `water_monitor/node_pump_controller/fill_history`.
 - **Pump `reboot`:** Pump controller sets relay OFF, closes MQTT, and restarts ESP-12F (`up` resets near `0`).
 
 ### 3.2 LWT Offline Detection & Stream Staleness
@@ -120,24 +123,25 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 ---
 
 ### 4.2 `water_monitor/node_water_monitor/watlvl` (Compact Water Level)
-- **Retained:** `true` | **Cadence:** `4 s` | **Max Size:** `80 B`
+- **Retained:** `true` | **Cadence:** `4 s` | **Max Size:** `96 B`
 
 **Example Payload:**
 ```json
-{"ep":1796200000,"wlvl":3,"ulvl":null,"mm":425}
+{"ep":1796200000,"wlvl":3,"ulvl":null,"mm":425,"seq":42}
 ```
 
 | Field | Type | Range / Unit | Meaning |
 |---|---|---|---|
 | `ep` | `uint32` | Unix seconds (`0` = unsynced) | Timestamp when ESP-07 published the sample |
-| `wlvl` | `0..5 \| null` | Discrete tank step (`20%` each) | Probe-based tank level from P1..P5 Schmitt hysteresis. **`null`** when all probes failed **OR** an **anomalous non-contiguous wet pattern** occurs (an upper probe is wet above a dry lower probe). |
+| `wlvl` | `0..5 \| null` | Discrete tank step (`20%` each) | Probe-based tank level from P1..P5 Schmitt hysteresis. **`null`** if any probe is `null` or missing, **OR** an **anomalous non-contiguous wet pattern** occurs (upper probe wet above a dry lower probe). |
 | `ulvl` | `0..5 \| null` | Discrete tank step (`20%` each) | Ultrasonic-derived level (`round((u_empty - mm) * 5 / (u_empty - u_full))`, clamped `0..5`). **`null`** when ultrasonic mapping is disabled (`u_empty=0` or `u_full=0`) or ultrasonic sensor is faulted. |
 | `mm` | `uint16 \| null` | millimeters (`20..4500`) | Live ultrasonic air-gap distance from sensor to water surface, or `null` on fault. |
+| `seq` | `uint32` | Monotonic (`>= 1`) | Per-sample sequence number starting at `1` per boot; used by the pump controller to deduplicate across MQTT and ESP-NOW (`< 8` packet reorder window; resets cleanly after `30 s` silence). |
 
 ---
 
 ### 4.3 `water_monitor/node_water_monitor/leonardo` (Full ATmega32U4 Sensor Telemetry)
-- **Retained:** `false` | **Cadence:** `4 s` | **Max Size:** `1088 B`
+- **Retained:** `false` | **Cadence:** `4 s` | **Max Size:** `1104 B`
 - **4-Tuple Convention (`Tuple4`):** Every `[live, avg, min, max]` array holds:
   - `[0] live`: Current 4 s trimmed-mean window reading
   - `[1] avg`: Rolling 24-hour (`86,400 s`) average
@@ -214,14 +218,28 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 ---
 
 ### 4.4 `water_monitor/node_pump_controller/telemetry`, `/events`, and `/mac` (ESP-12F Pump Controller)
-- **`/telemetry`:** Retained `true`, cadence `4 s`, max size `640 B`, LWT `{}\n`. Reports `ep`, `host`, `ip`, `rssi`, `up`, `heap`, physical `mode` (`"auto"` / `"manual"`), `adc`, `lvl`, `src`, `seq`, `pump`, `reason`, `run_s`, `fault`, `flt_rem`, `sched_day`, `rec`, `espnow`, `en_ack`, and 3-rail `ina` (`24v`/`5v`/`3.3v`: `v`, `i`, `w`, `sv`).
-- **`/events`:** Retained `false`, on-event JSONL (e.g., `{"ep":...,"evt":"fault_timeout_30m","mode":"auto","pump":0,"lvl":1,"fault":"timeout_30m","run_s":1800}\n`).
-- **`/mac`:** Retained `true`, published at startup/reconnect (`{"ep":...,"mac":"a4:cf:12:34:56:78","host":"node_pump_controller.local"}\n`) for ESP-07 ESP-NOW auto-pairing.
+- **`/telemetry`:** Retained `true`, cadence `4 s`, max size `704 B`, LWT `{}\n`. Reports: `ep`, `host`, `ip`, `mac`, `rssi`, `up`, `mem` (`[used,free]`), physical `mode` (`"auto"` / `"manual"`), `adc`, `lvl`, `src` (`"none"` / `"mqtt"` / `"espnow"`), `seq`, `pump` (`0|1`), `reason`, `run_s`, `fault`, `flt_rem`, `flt_cnt`, `sched_day`, `rec`, `espnow`, `en_ack`, `mrx`, `erx`, `dup`, `stale`, `pok`, `drop`, and 3-rail `ina` (`{"24v","5v","3.3v"} | null` each with `v`, `i`, `w`, `sv`).
+- **`/events`:** Retained `false`, max size `160 B`, on-event JSONL (e.g., `{"ep":...,"evt":"fault_timeout_30m","mode":"auto","pump":0,"lvl":1,"fault":"timeout_30m","run_s":1800}\n`).
+- **`/mac` (and `node_water_monitor/mac`):** Retained `true`, published at startup/reconnect (`{"ep":...,"mac":"a4:cf:12:34:56:78","host":"node_pump_controller.local"}\n`) for mutual ESP-NOW peer auto-pairing.
+
+### 4.5 `water_monitor/node_pump_controller/fill_history` (Daily `0 -> 5` Fill Logs)
+- **Retained:** `true` | **Cadence:** Event-driven (completion, `12:00 AM IST` reset, reconnect/boot, or `{"cmd":"fill_history"}`) | **Max Size:** `1280 B`
+- **Storage & Reset Policy:** Stored strictly in a compact packed C RAM ring (`16` entries x `12 B` = `192 B` RAM, **zero flash writes**). Resets daily at **`12:00 AM IST` (`day` rollover)**. Tracks both Auto and Manual runs started continuously at `lvl == 0` until `lvl == 5`.
+
+**Example Payload:**
+```json
+{"ep":1796200000,"day":20789,"cnt":1,"tot":1,"max":16,"active":null,"logs":[{"st":1796199000,"en":1796199480,"dur":480,"rsn":"auto_low"}]}
+```
+- `day`: Local IST day ID (`floor((ep + 19800) / 86400)`).
+- `cnt` / `tot` / `max`: Entries currently returned in `logs[]`, total `0 -> 5` completions today, and RAM ring capacity (`16`).
+- `active`: `null` or `{"st":<epoch_s>,"el":<elapsed_s>,"rsn":"<reason>"}` when a `0 -> 5` fill is currently in progress.
+- `logs[]`: Chronological array of `{st, en, dur, rsn}` (`st`/`en` in Unix seconds or `0` if SNTP unsynced; `dur` in seconds; `rsn` one of `auto_low`, `schedule`, `recovery`, `button`, `mqtt`).
 
 **Pump Safety Interlocks (Enforced in Firmware `pump_ctrl.cpp`):**
-- **Auto Mode (`A0` LOW):** Starts at `lvl == 0`, stops at `lvl == 5`, and runs 07:00 AM IST daily fill (skips if `lvl == 5`, fills to `5` if `lvl <= 4`). Stops on total link loss (`> 20 s`).
+- **Auto Mode (`A0` LOW):** Starts at `lvl == 0`, stops at `lvl == 5`, and runs 07:00 AM IST daily fill (skips if `lvl == 5`, fills to `5` if `lvl <= 4`). Stops on total link loss (`> 20 s`). Stopping at `lvl == 0` inhibits Auto-Low until `lvl > 0` or mode toggle.
 - **Manual Mode (`A0` HIGH):** Explicit START/STOP only (3 s button hold or MQTT `pump_on`/`pump_off`); ignores `0`/`5` water levels and 07:00 schedule.
-- **30-Minute Max-Run & 5-Minute Fill-Check Lockouts:** Both Auto and Manual enforce a `30 min` continuous runtime cutoff and require tank level `>= 2` (`25%`) within `5 min` of start; violations latch a `3-hour` persisted lockout cleared only by holding START + STOP for `3 s`.
+- **30-Minute Max-Run & Universal 5-Minute `+1 Level` Fill-Check Lockouts:** Both Auto and Manual enforce a `30 min` continuous runtime cutoff and require the tank to rise by at least `+1` level within `5 min` of starting (`0 -> >= 1`, `3 -> >= 4`, `4 -> 5`, only `5` passes at `5`). Violations latch a `3-hour` persisted lockout cleared by holding START + STOP for `3 s`.
+- **Hardware & Flash Guards:** `GPIO5` DC SSR (active-HIGH, recommend external `10 kΩ` pull-down), `GPIO15` `10 kΩ` pull-down, `GPIO2` WS2812B UART1 TX (`10 kΩ` pull-up), and dedicated dual-sector A/B flash stores (`0xFA`/`0xFB` on `esp07` `1M64`, `0x3FA`/`0x3FB` on `esp12e` `4M1M`) keeping `RF_CAL` sectors untouched.
 
 ---
 
@@ -294,7 +312,7 @@ Disable ultrasonic `ulvl` mapping:
 
 | Key | Wire Type | Allowed Range | Default | Scaling / Validation Notes |
 |---|---|---|---|---|
-| `k25` | `uint32` | `0..50000000` | `225660` | Cell constant (`0` disables TDS). Changing resets 24h TDS stats. |
+| `k25` | `uint32` | `0..450000000` | `225660` | Cell constant (`0` disables TDS). Changing resets 24h TDS stats. |
 | `alpha` | `uint16` | `0..50` | `20` | **Integer tenths of `%/°C`** (`20` = `2.0 %/°C`, `25` = `2.5 %/°C`, max `5.0 %/°C`). |
 | `r_lead` | `uint16` | `0..500` | `0` | Series probe cable/contact offset in `Ω`. |
 | `wet_on` | `uint16` | `1..1022` | `820` | Schmitt wet threshold (`adc < wet_on` -> wet). **Must satisfy `wet_on < wet_off`**. |
@@ -302,7 +320,7 @@ Disable ultrasonic `ulvl` mapping:
 | `u_empty` | `uint16` | `0` or `2..4500` | `0` | Empty-tank ultrasonic distance in `mm` (larger number). |
 | `u_full` | `uint16` | `0` or `1..4499` | `0` | Full-tank ultrasonic distance in `mm` (smaller number). |
 
-- **Ultrasonic Cross-Field Rule:** Either set **both `u_empty: 0` and `u_full: 0`** (disables `ulvl` -> `null`), OR set **`1 <= u_full < u_empty <= 4500`**. Note: `mqtt_parse_cfg_cmd` accepts integers up to `5000`, but `tds_mgr.cpp` (`ulvl_cfg_valid`) rejects `u_empty > 4500`, and `leo_uart.cpp` requires `u_full > 0` to emit `ulvl`.
+- **Ultrasonic Cross-Field Rule:** Either set **both `u_empty: 0` and `u_full: 0`** (disables `ulvl` -> `null`), OR set **`1 <= u_full < u_empty <= 4500`**. Both `mqtt_mgr.cpp` (`parse_cfg_fields`) and `tds_mgr.cpp` (`ulvl_cfg_valid`) enforce this exact `[0..4500]` range, and `leo_uart.cpp` requires `u_full > 0` to emit `ulvl`.
 
 #### 5) Restart Water Monitor (Arduino Leonardo) (`reboot`)
 ```json
@@ -319,8 +337,9 @@ Disable ultrasonic `ulvl` mapping:
 
 | Command Payload | Effect |
 |---|---|
-| `{"cmd":"pump_on"}` (or `"start"`) | Manual-mode ON (honors 30-min max-run, 5-min fill-check, and 3-hour lockout). |
+| `{"cmd":"pump_on"}` (or `"start"`) | Manual-mode ON (honors 30-min max-run, universal +1 lvl 5-min fill-check, and 3-hour lockout). |
 | `{"cmd":"pump_off"}` (or `"stop"`) | Stops pump immediately (works in Auto and Manual modes). |
+| `{"cmd":"fill_history"}` (or `"get_fill_history"`) | Immediately publishes the daily `0 -> 5` RAM log snapshot to `water_monitor/node_pump_controller/fill_history`. |
 | `{"cmd":"reboot"}` | Forces pump SSR OFF, shuts down MQTT cleanly, and restarts the ESP-12F. |
 
 ---
@@ -358,7 +377,7 @@ export function isValidDs18b20Rom(hex16: string): boolean {
 ## 7. Quick Checklist for Webpage / LLM Code Generation
 
 1. **Connect over WebSockets (`ws://<host>:9001`)** with auto-failover across `mqtt.lan -> mqtt.local -> 192.168.1.1` and persistent settings in `localStorage`.
-2. **Subscribe to `water_monitor/#`** and route messages strictly by exact topic suffix (`/esp8266`, `/watlvl`, `/leonardo`, `/telemetry`).
+2. **Subscribe explicitly on-demand** to the required node topics (`/esp8266`, `/watlvl`, `/leonardo`, `water/mac`, `pump/telemetry`, `pump/events`, `pump/mac`, `pump/fill_history`) only while actively viewed (`document.visibilityState === "visible"`), and send `UNSUBSCRIBE` + `DISCONNECT` + stop timers immediately on hide/pause/unload.
 3. **Never crash on partial or `null` telemetry:** validate every JSON field at runtime; handle `null` tuples/rails/probes gracefully and flag `watlvl.wlvl === null` (when probes are present) as an anomalous probe pattern.
 4. **Detect `{}` LWT payloads** on `/esp8266` and `/telemetry` as **Offline**, and track per-topic staleness against the `4 s` publish cadence.
 5. **Render dynamic DS18B20 keys** (any 16-hex-char key under `ds18b20` other than `"water"`) dynamically as sensors are plugged/unplugged, with a one-click **"Set as Water Probe"** action (`wrom`).

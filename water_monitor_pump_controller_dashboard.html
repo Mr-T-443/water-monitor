@@ -848,6 +848,7 @@
           <span id="dotBroker" class="dot connecting"></span>
           <span id="lblBroker">MQTT</span>
         </span>
+        <span id="badgeViewState" class="badge badge-neutral" title="On-Demand View Stream State">On-Demand</span>
         <span class="pill pill-sm" title="water_monitor/node_water_monitor/esp8266">
           <span id="dotEsp07" class="dot"></span>
           <span>ESP-07</span>
@@ -863,6 +864,7 @@
       </div>
 
       <div class="header-actions">
+        <button id="btnToggleLive" class="btn btn-sm" title="Pause / Resume on-demand MQTT subscription">Pause Live</button>
         <button id="btnTheme" class="btn btn-icon" title="Toggle Dark / Light Theme" aria-label="Toggle Theme">
           <svg id="iconSun" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
           <svg id="iconMoon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -1002,7 +1004,7 @@
             <ul>
               <li><strong>Auto (<span class="mono">A0</span> LOW):</strong> 07:00 IST daily fill (<span class="mono">lvl &le; 4</span> &rarr; <span class="mono">5</span>), Auto ON <span class="mono">lvl == 0</span>, Stop <span class="mono">lvl &ge; 5</span>, Link-loss &gt; 20 s &rarr; OFF</li>
               <li><strong>Manual (<span class="mono">A0</span> HIGH):</strong> Explicit START/STOP only (3 s button or MQTT); ignores <span class="mono">0/5</span> levels &amp; 07:00 schedule</li>
-              <li><strong>Always-Active Lockout:</strong> 30 min max-run &amp; 5 min fill-check (<span class="mono">lvl &ge; 2</span>) latch a 3 h fault (hold START+STOP 3 s to clear)</li>
+              <li><strong>Always-Active Lockout:</strong> 30 min max-run &amp; universal 5 min fill-check (must rise <span class="mono">&ge; +1</span> lvl; <span class="mono">0&rarr;1</span>, etc.) latch a 3 h fault (hold START+STOP 3 s to clear)</li>
             </ul>
           </div>
 
@@ -1010,6 +1012,43 @@
             <span class="hint mono">Seq: <strong id="ovPumpSeq">--</strong> &bull; RSSI: <strong id="ovPumpRssi">--</strong> &bull; Up: <strong id="ovPumpUp">--</strong></span>
             <button id="btnQuickRebootPump" class="btn btn-sm btn-rose">Reboot ESP-12F</button>
           </div>
+        </div>
+      </div>
+
+      <!-- Daily Tank Fill History (0 -> 5, RAM Ring, Resets 12:00 AM IST) -->
+      <div class="card mt-16">
+        <div class="card-header">
+          <div class="flex-row">
+            <div class="card-title">Daily Tank Fill History (Level 0 &rarr; 5)</div>
+            <span class="badge badge-neutral">Resets 12:00 AM IST</span>
+            <span id="fillHistCountBadge" class="badge badge-cyan mono">0 fills</span>
+          </div>
+          <div class="flex-row">
+            <span id="fillHistMeta" class="hint mono">Day: -- &bull; Min/Avg/Max: --</span>
+            <button id="btnRefreshFillHist" class="btn btn-sm">Refresh Logs</button>
+          </div>
+        </div>
+
+        <div id="fillHistActiveBanner" class="alert alert-warn hidden" style="margin-bottom:10px;">
+          <span class="mono" id="fillHistActiveText">Active 0 &rarr; 5 Fill: --</span>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Reason</th>
+                <th>Start (IST)</th>
+                <th>End (IST)</th>
+                <th>Duration</th>
+                <th>Clock</th>
+              </tr>
+            </thead>
+            <tbody id="tbodyFillHist">
+              <tr><td colspan="6" class="hint" style="text-align:center; padding:12px;">No completed 0 &rarr; 5 fills recorded today yet.</td></tr>
+            </tbody>
+          </table>
         </div>
       </div>
 
@@ -1354,8 +1393,8 @@
           <div class="cfg-row">
             <input type="checkbox" class="cfg-chk" data-key="k25" />
             <label class="mono" style="font-weight:600;">k25</label>
-            <input id="cfg_k25" class="input mono" type="number" min="0" max="50000000" step="1" value="225660" />
-            <span class="hint">0..50M (0=off)</span>
+            <input id="cfg_k25" class="input mono" type="number" min="0" max="450000000" step="1" value="225660" />
+            <span class="hint">0..450M (0=off)</span>
           </div>
           <div class="cfg-row">
             <input type="checkbox" class="cfg-chk" data-key="alpha" />
@@ -1421,8 +1460,10 @@
               <option value="water_monitor/node_water_monitor/watlvl">.../watlvl</option>
               <option value="water_monitor/node_water_monitor/leonardo">.../leonardo</option>
               <option value="water_monitor/node_water_monitor/esp8266">.../esp8266</option>
+              <option value="water_monitor/node_water_monitor/mac">.../water_mac</option>
               <option value="water_monitor/node_pump_controller/telemetry">.../telemetry</option>
               <option value="water_monitor/node_pump_controller/events">.../events</option>
+              <option value="water_monitor/node_pump_controller/fill_history">.../fill_history</option>
               <option value="water_monitor/node_pump_controller/mac">.../mac</option>
               <option value="cmd">Outgoing Commands (/cmd)</option>
             </select>
@@ -1526,16 +1567,27 @@
          1. CONSTANTS & DEFAULT CONFIGURATION
          ====================================================================== */
       const TOPICS = {
-        SUB_ALL: "water_monitor/#",
         ESP8266: "water_monitor/node_water_monitor/esp8266",
         WATLWL: "water_monitor/node_water_monitor/watlvl",
         LEONARDO: "water_monitor/node_water_monitor/leonardo",
+        WATER_MAC: "water_monitor/node_water_monitor/mac",
         WATER_CMD: "water_monitor/node_water_monitor/cmd",
         PUMP_TEL: "water_monitor/node_pump_controller/telemetry",
         PUMP_EVT: "water_monitor/node_pump_controller/events",
         PUMP_MAC: "water_monitor/node_pump_controller/mac",
+        PUMP_FILL_HIST: "water_monitor/node_pump_controller/fill_history",
         PUMP_CMD: "water_monitor/node_pump_controller/cmd"
       };
+      const SUB_TOPICS = [
+        TOPICS.ESP8266,
+        TOPICS.WATLWL,
+        TOPICS.LEONARDO,
+        TOPICS.WATER_MAC,
+        TOPICS.PUMP_TEL,
+        TOPICS.PUMP_EVT,
+        TOPICS.PUMP_MAC,
+        TOPICS.PUMP_FILL_HIST
+      ];
 
       const DEFAULT_SETTINGS = {
         hosts: ["mqtt.lan", "mqtt.local", "192.168.1.1"],
@@ -1689,16 +1741,20 @@
 
         updateSettings(newSettings) {
           this.settings = newSettings;
-          this.disconnect(true);
+          this.disconnect(true, null, SUB_TOPICS);
+          if (typeof this.cb.canConnect === "function" && !this.cb.canConnect()) return;
           this.start();
         }
 
-        disconnect(silent = false) {
+        disconnect(silent = false, reasonText = "Disconnected", unsubTopics = null) {
           this.manualClose = true;
           this._clearTimers();
           if (this.ws) {
             try {
               if (this.ws.readyState === WebSocket.OPEN && this.connected) {
+                if (Array.isArray(unsubTopics) && unsubTopics.length) {
+                  this.unsubscribe(unsubTopics);
+                }
                 this.ws.send(new Uint8Array([0xe0, 0x00])); // DISCONNECT
               }
               this.ws.onopen = this.ws.onmessage = this.ws.onerror = this.ws.onclose = null;
@@ -1707,7 +1763,7 @@
             this.ws = null;
           }
           this.connected = false;
-          if (!silent) this.cb.onStatus("disconnected", "Disconnected", "");
+          if (!silent) this.cb.onStatus("disconnected", reasonText || "Disconnected", "");
         }
 
         _clearTimers() {
@@ -1859,15 +1915,32 @@
           this.ws.send(pkt);
         }
 
-        subscribe(topic) {
+        subscribe(topicOrList) {
           if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+          const list = Array.isArray(topicOrList) ? topicOrList : [topicOrList];
+          if (!list.length) return;
           const pid = this.packetId = (this.packetId % 65535) + 1;
-          const varHeader = new Uint8Array([(pid >> 8) & 0xff, pid & 0xff]);
-          const topicBytes = this._encodeString(topic);
+          const parts = [new Uint8Array([(pid >> 8) & 0xff, pid & 0xff])];
           const qosByte = new Uint8Array([0x00]); // QoS 0
-          const body = this._concat([varHeader, topicBytes, qosByte]);
+          for (const t of list) {
+            parts.push(this._encodeString(t), qosByte);
+          }
+          const body = this._concat(parts);
           const rem = new Uint8Array(this._encodeRemLen(body.length));
           const pkt = this._concat([new Uint8Array([0x82]), rem, body]);
+          this.ws.send(pkt);
+        }
+
+        unsubscribe(topicOrList) {
+          if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+          const list = Array.isArray(topicOrList) ? topicOrList : [topicOrList];
+          if (!list.length) return;
+          const pid = this.packetId = (this.packetId % 65535) + 1;
+          const parts = [new Uint8Array([(pid >> 8) & 0xff, pid & 0xff])];
+          for (const t of list) parts.push(this._encodeString(t));
+          const body = this._concat(parts);
+          const rem = new Uint8Array(this._encodeRemLen(body.length));
+          const pkt = this._concat([new Uint8Array([0xa2]), rem, body]);
           this.ws.send(pkt);
         }
 
@@ -1938,13 +2011,18 @@
             clearTimeout(this.connectTimer);
             const rc = pkt[bodyOffset + 1];
             if (rc === 0) {
+              if (typeof this.cb.canConnect === "function" && !this.cb.canConnect()) {
+                this.disconnect(false, "Paused (Hidden)");
+                return;
+              }
               this.connected = true;
               this.cycleBackoffMs = 3000;
               const hosts = this.settings.hosts.length ? this.settings.hosts : DEFAULT_SETTINGS.hosts;
               const host = hosts[this.hostIndex % hosts.length];
               this.cb.onStatus("connected", `Connected (${host})`, this.buildUrl(host));
               this._startKeepalive();
-              this.subscribe(TOPICS.SUB_ALL);
+              this.subscribe(SUB_TOPICS);
+              if (typeof this.cb.onReady === "function") this.cb.onReady();
             } else {
               const reasons = {
                 1: "Unacceptable protocol version",
@@ -1993,8 +2071,12 @@
         watlvl:  { data: null, lastRx: 0 },
         leonardo:{ data: null, lastRx: 0 },
         pump:    { data: null, lastRx: 0, lwtOffline: false },
+        waterMac: null,
         pumpMac: null,
         pumpEvents: [],
+        fillHistory: null,
+        userPaused: false,
+        stalenessTimer: null,
         sparks: {
           tank: [],
           tds: [],
@@ -2056,6 +2138,7 @@
           return; // Ignore malformed JSON safely
         }
 
+        if (!shouldBeLive()) return;
         const now = Date.now();
         const isEmptyLwt = Object.keys(obj).length === 0;
 
@@ -2063,6 +2146,9 @@
           state.esp8266.lastRx = now;
           state.esp8266.lwtOffline = isEmptyLwt;
           state.esp8266.data = isEmptyLwt ? null : obj;
+          renderEsp8266();
+        } else if (topic === TOPICS.WATER_MAC) {
+          state.waterMac = isEmptyLwt ? null : obj;
           renderEsp8266();
         } else if (topic === TOPICS.WATLWL) {
           state.watlvl.lastRx = now;
@@ -2089,6 +2175,9 @@
           state.pumpEvents.unshift(obj);
           if (state.pumpEvents.length > 40) state.pumpEvents.pop();
           renderPumpEvents();
+        } else if (topic === TOPICS.PUMP_FILL_HIST) {
+          state.fillHistory = isEmptyLwt ? null : obj;
+          renderFillHistory();
         } else if (topic === TOPICS.PUMP_MAC) {
           state.pumpMac = obj;
           renderPump();
@@ -2257,13 +2346,96 @@
         renderPumpIna(d.ina);
       }
 
+      function fmtEpochIst(ep) {
+        if (typeof ep !== "number" || !Number.isFinite(ep) || ep < 1700000000) return "--";
+        try {
+          return new Intl.DateTimeFormat("en-GB", {
+            timeZone: "Asia/Kolkata",
+            hour12: false,
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit"
+          }).format(new Date(ep * 1000)) + " IST";
+        } catch {
+          const d = new Date((ep + 19800) * 1000);
+          return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}:${String(d.getUTCSeconds()).padStart(2, "0")} IST`;
+        }
+      }
+
+      function fmtDayIdIst(dayId) {
+        if (typeof dayId !== "number" || !Number.isFinite(dayId) || dayId <= 0) return "Day --";
+        const d = new Date(dayId * 86400 * 1000);
+        return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+      }
+
+      function renderFillHistory() {
+        const fh = state.fillHistory;
+        const tbody = $("tbodyFillHist");
+        if (!tbody) return;
+        if (!fh) {
+          $("fillHistCountBadge").textContent = "0 fills";
+          $("fillHistMeta").textContent = "Day: -- • Min/Avg/Max: --";
+          $("fillHistActiveBanner").classList.add("hidden");
+          tbody.innerHTML = `<tr><td colspan="6" class="hint" style="text-align:center; padding:12px;">Waiting for on-demand fill history...</td></tr>`;
+          return;
+        }
+
+        const logs = Array.isArray(fh.logs) ? fh.logs : [];
+        const tot = typeof fh.tot === "number" ? fh.tot : logs.length;
+        $("fillHistCountBadge").textContent = `${tot} fill${tot === 1 ? "" : "s"}`;
+
+        if (fh.active && typeof fh.active === "object") {
+          const rsn = String(fh.active.rsn || "none").toUpperCase();
+          const stStr = fmtEpochIst(fh.active.st);
+          $("fillHistActiveText").textContent = `Active 0 -> 5 Fill (${rsn}) • Elapsed: ${fmtDurS(fh.active.el)} • Started: ${stStr}`;
+          $("fillHistActiveBanner").classList.remove("hidden");
+        } else {
+          $("fillHistActiveBanner").classList.add("hidden");
+        }
+
+        const durs = logs.map(e => e.dur).filter(v => typeof v === "number" && Number.isFinite(v));
+        const stats = durs.length
+          ? `Min ${fmtDurS(Math.min(...durs))} / Avg ${fmtDurS(Math.round(durs.reduce((a, b) => a + b, 0) / durs.length))} / Max ${fmtDurS(Math.max(...durs))}`
+          : "Min/Avg/Max: --";
+        const dayStr = fmtDayIdIst(fh.day);
+        const capHint = tot > logs.length ? ` (showing latest ${logs.length}/${fh.max || 16})` : "";
+        $("fillHistMeta").textContent = `Date (IST): ${dayStr}${capHint} • ${stats}`;
+
+        if (logs.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="6" class="hint" style="text-align:center; padding:12px;">No completed 0 &rarr; 5 fills recorded today yet.</td></tr>`;
+          return;
+        }
+
+        const reversed = logs.slice().reverse();
+        const startNum = tot;
+        tbody.innerHTML = reversed.map((entry, idx) => {
+          const rowNum = Math.max(1, startNum - idx);
+          const rsn = String(entry.rsn || "none").toLowerCase();
+          const rsnCls = rsn === "auto_low" || rsn === "schedule" ? "badge-live"
+                       : rsn === "recovery" ? "badge-delayed" : "badge-cyan";
+          const synced = (typeof entry.st === "number" && entry.st >= 1700000000 &&
+                          typeof entry.en === "number" && entry.en >= 1700000000);
+          return `
+            <tr>
+              <td class="mono">#${rowNum}</td>
+              <td><span class="badge ${rsnCls}">${escapeHtml(rsn.toUpperCase())}</span></td>
+              <td class="mono">${fmtEpochIst(entry.st)}</td>
+              <td class="mono">${fmtEpochIst(entry.en)}</td>
+              <td class="mono"><strong>${fmtDurS(entry.dur)}</strong></td>
+              <td><span class="badge ${synced ? "badge-live" : "badge-neutral"}">${synced ? "NTP Synced" : "Relative"}</span></td>
+            </tr>
+          `;
+        }).join("");
+      }
+
       function renderEsp8266() {
         const d = state.esp8266.data;
         if (!d) {
           $("espHostIp").textContent = state.esp8266.lwtOffline ? "Offline (LWT)" : "--";
           return;
         }
-        $("espHostIp").textContent = `${d.host || "--"} (${d.ip || "--"})`;
+        const macStr = (state.waterMac && state.waterMac.mac) ? ` • ${state.waterMac.mac}` : "";
+        $("espHostIp").textContent = `${d.host || "--"} (${d.ip || "--"})${macStr}`;
         $("espRssi").textContent = typeof d.rssi === "number" ? `${d.rssi} dBm` : "-- dBm";
         $("espUp").textContent = fmtUptime(d.up);
         $("espLink").textContent = d.el === 1 ? "Peer OK" : "Down / Uncfg";
@@ -2595,7 +2767,7 @@
           const key = chk.dataset.key;
           if (key === "k25") {
             const v = Number($("cfg_k25").value);
-            if (!Number.isInteger(v) || v < 0 || v > 50000000) errors.push("k25 must be integer 0..50000000");
+            if (!Number.isInteger(v) || v < 0 || v > 450000000) errors.push("k25 must be integer 0..450000000");
             else payload.k25 = v;
           } else if (key === "alpha") {
             const pct = Number($("cfg_alpha").value);
@@ -2945,8 +3117,85 @@
         renderLogs();
       });
 
+      function shouldBeLive() {
+        return !state.userPaused && document.visibilityState === "visible";
+      }
+
+      function updateViewUi(active, reasonLabel) {
+        const badge = $("badgeViewState");
+        const btn = $("btnToggleLive");
+        if (badge) {
+          badge.textContent = active ? "LIVE (On-Demand)" : reasonLabel;
+          badge.className = `badge ${active ? "badge-live" : state.userPaused ? "badge-neutral" : "badge-delayed"}`;
+        }
+        if (btn) {
+          btn.textContent = state.userPaused ? "Resume Live" : "Pause Live";
+          btn.classList.toggle("btn-primary", state.userPaused);
+        }
+      }
+
+      function syncLiveSession(trigger = "init") {
+        const wantLive = shouldBeLive();
+        if (wantLive) {
+          updateViewUi(true, "LIVE (On-Demand)");
+          if (!state.stalenessTimer) {
+            state.stalenessTimer = setInterval(updateStalenessBadges, 1000);
+          }
+          if (!mqtt.connected && (mqtt.manualClose || !mqtt.ws || trigger === "init")) {
+            mqtt.start();
+          }
+          updateStalenessBadges();
+          return;
+        }
+
+        const reason = state.userPaused ? "Paused (Manual)" : "Paused (Hidden)";
+        updateViewUi(false, reason);
+        if (state.stalenessTimer) {
+          clearInterval(state.stalenessTimer);
+          state.stalenessTimer = null;
+        }
+        mqtt.disconnect(false, reason, SUB_TOPICS);
+      }
+
+      $("btnToggleLive").addEventListener("click", () => {
+        state.userPaused = !state.userPaused;
+        syncLiveSession("user");
+      });
+      $("btnRefreshFillHist").addEventListener("click", () => {
+        if (!shouldBeLive()) {
+          showToast("Resume live view to fetch fill history.", "warn");
+          return;
+        }
+        publishCommand(TOPICS.PUMP_CMD, { cmd: "fill_history" });
+      });
+
+      document.addEventListener("visibilitychange", () => syncLiveSession("visibility"));
+      window.addEventListener("pagehide", () => {
+        if (state.stalenessTimer) {
+          clearInterval(state.stalenessTimer);
+          state.stalenessTimer = null;
+        }
+        mqtt.disconnect(false, "Paused (Hidden)", SUB_TOPICS);
+      });
+      window.addEventListener("beforeunload", () => {
+        if (state.stalenessTimer) {
+          clearInterval(state.stalenessTimer);
+          state.stalenessTimer = null;
+        }
+        mqtt.disconnect(true, "Closed", SUB_TOPICS);
+      });
+
       // Instantiate Native MQTT Client
       const mqtt = new NativeMqttClient({
+        canConnect: shouldBeLive,
+        onReady: () => {
+          if (shouldBeLive()) {
+            const payload = JSON.stringify({ cmd: "fill_history" });
+            if (mqtt.publish(TOPICS.PUMP_CMD, payload)) {
+              addLog("TX", TOPICS.PUMP_CMD, payload, false, utf8ByteLength(payload));
+            }
+          }
+        },
         onStatus: (status, text, url) => {
           if (url) $("hdrBrokerUrl").textContent = url;
           $("hdrConnText").textContent = text;
@@ -2965,14 +3214,14 @@
         onMessage: handleIncomingMessage
       });
 
-      // Boot
+      // Boot (strictly on-demand: connects only when visible and not paused)
       initTheme();
       checkMixedContent(mqtt.settings);
       validateTdsCal();
       validateWrom();
       validateCfg();
-      setInterval(updateStalenessBadges, 1000);
-      mqtt.start();
+      renderFillHistory();
+      syncLiveSession("init");
     })();
   </script>
 </body>
