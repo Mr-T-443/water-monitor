@@ -1,0 +1,386 @@
+# Water Monitor & Pump Controller — Complete MQTT Protocol & Integration Reference
+
+> **Purpose:** Authoritative, firmware-verified MQTT specification for the multi-node embedded water-monitoring ecosystem (`leonardo/` ATmega32U4 + `esp8266/` ESP-07 bridge + `node_pump_controller/` ESP-12F). Designed as a complete single-file reference for building web dashboards, mobile apps, or automation clients with zero guesswork.
+
+---
+
+## 1. System Overview & Data Flow
+
+```text
+[Sensors: SHT40, BMP280, INA3221, 1..6x DS18B20, 6x Graphite Probes, Rain AO, Ultrasonic]
+                                        │
+                                        ▼
+                      Arduino Leonardo (ATmega32U4, 16 MHz)
+                      - Emits JSONL telemetry every 4 s over UART1 (38400 bps)
+                      - Receives {"ep":...}, {"wrom":...}, {"cmd":"reboot"}
+                                        │
+                              UART0 (38400 bps JSONL)
+                                        ▼
+                       ESP-07 Bridge (node_water_monitor)
+                      - Splices temperature-compensated TDS into probes.tds
+                      - Evaluates Schmitt wet/dry hysteresis -> wlvl (0..5 | null)
+                      - Maps ultrasonic mm -> ulvl (0..5 | null) when configured
+                      - Publishes 3 independent MQTT streams + ESP-NOW fallback
+                      - Subscribes to .../node_water_monitor/cmd
+                                        │
+                   ┌────────────────────┴────────────────────┐
+                   ▼                                         ▼
+        Mosquitto MQTT Broker                     ESP-NOW Fallback (Ch 1)
+   TCP :1883 (MCUs) | WS :9001 (Browsers)                    │
+                   │                                         │
+      ┌────────────┴────────────┐                            │
+      ▼                         ▼                            ▼
+Web Dashboard / Clients    ESP-12F Pump Controller (node_pump_controller)
+(Sub: water_monitor/#      - Sub: .../node_water_monitor/watlvl & .../cmd
+ Pub: .../cmd)             - Pub: .../node_pump_controller/telemetry
+                           - Arbitrates MQTT (primary) vs ESP-NOW (fallback)
+```
+
+---
+
+## 2. Broker Connectivity, Failover & Browser Transport
+
+### 2.1 Broker Failover Order
+All embedded nodes attempt brokers in strict priority order:
+1. `mqtt.lan`
+2. `mqtt.local`
+3. `192.168.1.1`
+
+### 2.2 Ports, Protocol & Defaults
+| Parameter | Embedded MCUs | Web Browser Clients |
+|---|---|---|
+| **Protocol** | MQTT 3.1.1 over TCP | MQTT 3.1.1 (`protocolVersion: 4`) over WebSockets (`ws://` or `wss://`) |
+| **Default Port** | `1883` | `9001` (Mosquitto `listener 9001` / `protocol websockets`) |
+| **WebSocket Path** | N/A | Blank `""` (default Mosquitto) or optional `/mqtt` |
+| **Clean Session** | `true` | `true` |
+| **Keepalive** | `15 s` | `25–30 s` recommended |
+| **Default Username** | `YOUR_USER` | `YOUR_USER` (override via UI settings / `localStorage`) |
+| **Default Password** | `YOUR_PASSWORD` | `YOUR_PASSWORD` (override via UI settings / `localStorage`) |
+| **Recommended Subscribe** | Topic-specific | `water_monitor/#` (or per-node `<base>/#`) |
+
+### 2.3 Browser Constraints & Wire Format Notes
+- **Mixed-Content Policy:** Browsers block insecure `ws://` connections when a page is served over `https://`. Open static dashboards via `file://` or `http://`, or terminate TLS with `wss://`.
+- **JSONL Wire Format:** Every telemetry message is a single UTF-8 JSON object terminated by `\n`. Clients should `.trim()` payloads before `JSON.parse()`.
+- **No Retained Commands:** Always publish commands to `.../cmd` with **`qos: 0` and `retain: false`**. Retaining a command causes it to re-execute on every node reconnect or restart.
+
+---
+
+## 3. Complete MQTT Topic Directory (Pub & Sub)
+
+| Topic | Node Role | Publisher | Subscribers | QoS | Retain | Cadence | LWT (Offline) |
+|---|---|---|---|---|---|---|---|
+| `water_monitor/node_water_monitor/leonardo` | **PUB** | ESP-07 (`node_water_monitor`) | Dashboard, monitors | `0` | `false` | Every `4 s` | None |
+| `water_monitor/node_water_monitor/watlvl` | **PUB** | ESP-07 (`node_water_monitor`) | Pump controller, Dashboard | `0` | `true` | Every `4 s` | None |
+| `water_monitor/node_water_monitor/esp8266` | **PUB** | ESP-07 (`node_water_monitor`) | Dashboard | `0` (LWT `1`) | `true` | Every `4 s` | `{}\n` (retained) |
+| `water_monitor/node_water_monitor/cmd` | **SUB** | Dashboard / operator | ESP-07 (`node_water_monitor`) | `0` | `false` | On demand | N/A |
+| `water_monitor/node_pump_controller/telemetry` | **PUB** | ESP-12F (`node_pump_controller`) | Dashboard | `0` (LWT `1`) | `true` | Every `4 s` | `{}\n` (retained) |
+| `water_monitor/node_pump_controller/cmd` | **SUB** | Dashboard / operator | ESP-12F (`node_pump_controller`) | `0` | `false` | On demand | N/A |
+
+### 3.1 How Command Responses Work (No Separate `/ack` Topic)
+Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are processed asynchronously and verified through the next `4 s` telemetry frames:
+- **`wrom`:** `ds18b20.water` updates on `/leonardo` and any matching dynamic ROM key is evicted from `ds18b20`.
+- **`tds_cal` / `tds_reset`:** `probes.tds` updates (or resets its 24-hour `[live, avg, min, max]` stats) on `/leonardo`.
+- **`cfg`:** `watlvl.wlvl`, `watlvl.ulvl`, and `probes.tds` immediately reflect the new thresholds/geometry on subsequent `4 s` frames.
+- **Water node `reboot`:** ESP-07 forwards `{"cmd":"reboot"}\n` to Leonardo over UART1 (ESP-07 stays online); Leonardo pauses briefly, then `leonardo.up` resets near `0` and `leonardo.rbt` resets near `604800`.
+- **Pump `pump_auto` / `pump_on` / `pump_off`:** `node_pump_controller/telemetry` updates `mode` and `pump` on the next `4 s` tick.
+- **Pump `reboot`:** Pump controller sets relay OFF, closes MQTT, and restarts ESP-12F (`up` resets near `0`).
+
+### 3.2 LWT Offline Detection & Stream Staleness
+- **Offline (LWT):** If `.../esp8266` or `.../telemetry` delivers an empty JSON object `{}` (0 keys), the broker fired the node's Last Will & Testament -> display **Offline (LWT)**.
+- **Staleness Timing (4 s expected cadence):**
+  - `<= 8.5 s` since last packet: **Live**
+  - `8.5 s – 12.5 s`: **Delayed / Warning**
+  - `> 12.5 s`: **Stale**
+- **Clock Sync (`ep`):** Valid Unix epoch timestamps are `>= 1700000000`. A value of `0` means SNTP has not synced yet.
+
+---
+
+## 4. Published Telemetry Schemas
+
+### 4.1 `water_monitor/node_water_monitor/esp8266` (ESP-07 Bridge Health)
+- **Retained:** `true` | **Cadence:** `4 s` | **Max Size:** `160 B` | **LWT:** `{}\n`
+
+**Example Payload:**
+```json
+{"ep":1796200000,"host":"node_water_monitor.local","ip":"192.168.1.14","rssi":-64,"up":1507,"mem":[39120,42800],"el":1}
+```
+
+| Field | Type | Range / Unit | Meaning |
+|---|---|---|---|
+| `ep` | `uint32` | Unix seconds (`0` = unsynced) | SNTP-synced epoch timestamp |
+| `host` | `string` | mDNS hostname | `"node_water_monitor.local"` |
+| `ip` | `string` | IPv4 dotted quad | Current LAN IP address |
+| `rssi` | `int` | dBm (typ. `-100..-30`) | Wi-Fi signal strength |
+| `up` | `uint32` | seconds | ESP-07 uptime (auto-restarts at `604800 s` = 7 days) |
+| `mem` | `[uint32, uint32]` | `[used, free]` bytes | ESP8266 DRAM usage out of `81,920 B` (`80 KB`) |
+| `el` | `0 \| 1` | boolean int | ESP-NOW peer link (`1` = ACK within `12 s`, `0` = down/unconfigured) |
+
+---
+
+### 4.2 `water_monitor/node_water_monitor/watlvl` (Compact Water Level)
+- **Retained:** `true` | **Cadence:** `4 s` | **Max Size:** `80 B`
+
+**Example Payload:**
+```json
+{"ep":1796200000,"wlvl":3,"ulvl":null,"mm":425}
+```
+
+| Field | Type | Range / Unit | Meaning |
+|---|---|---|---|
+| `ep` | `uint32` | Unix seconds (`0` = unsynced) | Timestamp when ESP-07 published the sample |
+| `wlvl` | `0..5 \| null` | Discrete tank step (`20%` each) | Probe-based tank level from P1..P5 Schmitt hysteresis. **`null`** when all probes failed **OR** an **anomalous non-contiguous wet pattern** occurs (an upper probe is wet above a dry lower probe). |
+| `ulvl` | `0..5 \| null` | Discrete tank step (`20%` each) | Ultrasonic-derived level (`round((u_empty - mm) * 5 / (u_empty - u_full))`, clamped `0..5`). **`null`** when ultrasonic mapping is disabled (`u_empty=0` or `u_full=0`) or ultrasonic sensor is faulted. |
+| `mm` | `uint16 \| null` | millimeters (`20..4500`) | Live ultrasonic air-gap distance from sensor to water surface, or `null` on fault. |
+
+---
+
+### 4.3 `water_monitor/node_water_monitor/leonardo` (Full ATmega32U4 Sensor Telemetry)
+- **Retained:** `false` | **Cadence:** `4 s` | **Max Size:** `1088 B`
+- **4-Tuple Convention (`Tuple4`):** Every `[live, avg, min, max]` array holds:
+  - `[0] live`: Current 4 s trimmed-mean window reading
+  - `[1] avg`: Rolling 24-hour (`86,400 s`) average
+  - `[2] min`: Rolling 24-hour minimum
+  - `[3] max`: Rolling 24-hour maximum
+- **Per-Sensor Fault Isolation:** Any unplugged, timed-out, or CRC-failed sensor emits `null` independently without affecting any other sensor in the JSON object.
+
+**Example Payload:**
+```json
+{
+  "ep": 1796200000,
+  "sht40": {
+    "t": [29.25, 29.41, 27.80, 31.10],
+    "rh": [61.97, 61.90, 55.40, 71.20]
+  },
+  "bmp280": {
+    "t": [29.18, 29.36, 27.60, 30.90],
+    "p": [978.43, 978.48, 976.80, 980.10],
+    "alt": [294.1, 293.7, 281.4, 308.2]
+  },
+  "ds18b20": {
+    "water": { "t": [26.12, 26.05, 24.90, 27.40] },
+    "2814552a190100aa": { "t": [28.50, 28.40, 26.80, 29.50] }
+  },
+  "ina3221": {
+    "24v": { "v": 24.080, "i": 112.4, "w": 2.707, "sv": 11.24 },
+    "5v": { "v": 4.984, "i": 48.2, "w": 0.240, "sv": 4.82 },
+    "3.3v": { "v": 3.344, "i": -76.7, "w": -0.256, "sv": -7.67 }
+  },
+  "probes": {
+    "adc": [180, 210, 245, 1023, 1023],
+    "v": [0.880, 1.026, 1.197, 5.000, 5.000],
+    "r": [142, 188, 234, null, null],
+    "ra": [195, 220, null, null],
+    "tds": [1480, 1475, 1410, 1520]
+  },
+  "rain": { "adc": 985, "v": 4.814 },
+  "usonic": { "mm": [425, 410, 120, 600] },
+  "cpu": [33, 33, 31, 36],
+  "up": 1492,
+  "rbt": 603308,
+  "mem": [1161, 1399]
+}
+```
+
+#### Field Reference
+| Path | Type | Unit / Range | Notes |
+|---|---|---|---|
+| `ep` | `uint32` | Unix seconds | Synced from ESP-07 every `5 s` (`0` if unsynced) |
+| `sht40.t` | `Tuple4 \| null` | `°C` (2 dec, `-40..125`) | `null` on I2C fault or during `20 s` post-heater cooldown (heater triggers at `>= 95% RH`) |
+| `sht40.rh` | `Tuple4 \| null` | `%RH` (2 dec, `0..100`) | Relative humidity (can derive Magnus dew point client-side) |
+| `bmp280.t` | `Tuple4 \| null` | `°C` (2 dec, `-40..85`) | Barometer temperature |
+| `bmp280.p` | `Tuple4 \| null` | `hPa` (2 dec, `300..1100`) | Barometric pressure |
+| `bmp280.alt` | `Tuple4 \| null` | `m` (1 dec) | ISA barometric altitude referenced to `1013.25 hPa` |
+| `ds18b20.water.t` | `Tuple4 \| null` | `°C` (2 dec, `-55..125`) | Primary water probe slot (default ROM `280000000000008c`, used for TDS temp compensation) |
+| `ds18b20.<16hex>.t` | `Tuple4 \| null` | `°C` (2 dec, `-55..125`) | **0..5 dynamic keys** (16 lowercase hex chars, family `28`). Auto-discovered on 1-Wire bus; evicted after 2 clean scans when unplugged |
+| `ina3221["24v"\|"5v"\|"3.3v"]` | `object \| null` | — | Per-rail object or `null` if rail/chip faulted |
+| `ina3221.<rail>.v` | `number` | `V` (3 dec, `0..32.760`) | Bus voltage |
+| `ina3221.<rail>.i` | `number` | `mA` (1 dec, **signed**) | Rail current (negative values valid) |
+| `ina3221.<rail>.w` | `number` | `W` (3 dec, **signed**) | Rail power |
+| `ina3221.<rail>.sv` | `number` | `mV` (2 dec, **signed**) | Shunt voltage across `0.100 Ω` (`INA3221_INVERT_SHUNT = 1`) |
+| `probes.adc` | `(int \| null)[5]` | `0..1023` ADC | Biphasic P0–P1..P0–P5 differential ADC. `1023` = dry/open/unplugged. Default wet `< 820`, dry `> 880` |
+| `probes.v` | `(number \| null)[5]` | `V` (3 dec, `0..5.000`) | Voltage equivalent of `probes.adc` |
+| `probes.r` | `(int \| null)[5]` | `Ω` (`20..65000`) | Common-ref water resistance `P0–P1..P0–P5` (`null` if open/out-of-range). `r[0]` (`P0–P1`) drives TDS |
+| `probes.ra` | `(int \| null)[4]` | `Ω` (`20..65000`) | Adjacent inter-probe resistance `[P1-P2, P2-P3, P3-P4, P4-P5]` |
+| `probes.tds` | `Tuple4 \| null` | `ppm` (int `1..9999`) | Spliced by ESP-07 (`null` if `k25==0`, `r[0]` outside `40..15000 Ω`, or `ds18b20.water.t` invalid) |
+| `rain.adc` / `rain.v` | `int \| null`, `num \| null` | `0..1023`, `0..5.000 V` | Analog rain plate AO (`D12/A11`); dry ≈ `1023` / `5.0 V`, drops when wet |
+| `usonic.mm` | `Tuple4 \| null` | `mm` (int `20..4500`) | A02YYUW / AJ-SR04M distance tuple (`null` on timeout/fault) |
+| `cpu` | `Tuple4 \| null` | `°C` (int `-40..125`) | ATmega32U4 internal die temperature |
+| `up` | `uint32` | seconds | Leonardo uptime |
+| `rbt` | `uint32` | seconds | Countdown remaining to mandatory 7-day (`604,800 s`) auto-restart |
+| `mem` | `[uint16, uint16]` | `[used, free]` bytes | ATmega32U4 SRAM out of `2,560 B` total |
+
+---
+
+### 4.4 `water_monitor/node_pump_controller/telemetry` (ESP-12F Pump Controller)
+- **Retained:** `true` | **Cadence:** `4 s` | **Max Size:** `280 B` | **LWT:** `{}\n`
+
+**Example Payload:**
+```json
+{"ep":1796200000,"host":"node_pump_controller.local","ip":"192.168.1.15","rssi":-58,"up":3600,"heap":41200,"lvl":3,"src":"mqtt","seq":412,"pump":0,"mode":"auto","espnow":"ok","mqtt_rx":412,"en_rx":0,"dup":0,"stale":0,"pub_ok":900,"drop":0}
+```
+
+| Field | Type | Values / Unit | Meaning |
+|---|---|---|---|
+| `ep` | `uint32` | Unix seconds | SNTP epoch (`0` if unsynced) |
+| `host` | `string` | mDNS hostname | `"node_pump_controller.local"` |
+| `ip` | `string` | IPv4 | LAN IP address |
+| `rssi` | `int` | dBm | Wi-Fi RSSI |
+| `up` | `uint32` | seconds | Uptime (7-day auto-restart deferred while `pump == 1` or OTA active) |
+| `heap` | `uint32` | bytes | Free ESP8266 heap (out of `81,920 B` DRAM) |
+| `lvl` | `0..5 \| null` | Tank step | Arbitrated active water level (`null` if all links timed out `> 20 s`) |
+| `src` | `string` | `"mqtt" \| "espnow" \| "none"` | Currently winning level source (`mqtt` preferred; falls back to `espnow` if MQTT silent `> 12 s`) |
+| `seq` | `uint32` | monotonic counter | Last accepted sequence number |
+| `pump` | `0 \| 1` | relay state | `1` = pump relay ON (`GPIO5`), `0` = OFF |
+| `mode` | `string` | `"auto" \| "on" \| "off"` | Active pump control mode |
+| `espnow` | `string` | `"ok" \| "unconfigured" \| "err"` | ESP-NOW fallback receiver status |
+| `mqtt_rx` / `en_rx` | `uint32` | counters | Accepted level frames via MQTT / ESP-NOW |
+| `dup` / `stale` | `uint32` | counters | Dropped duplicate-sequence / stale (`> 30 s` old) frames |
+| `pub_ok` / `drop` | `uint32` | counters | Published / dropped telemetry outbox frames |
+
+**Pump Safety Interlocks (Enforced in Firmware `level_arbiter.cpp`):**
+- **Auto Start:** `lvl <= 1` (20% or lower) -> pump ON.
+- **Auto / Manual Full Cutoff:** `lvl >= 5` (100% Full) -> pump forced OFF (even in `"on"` manual mode).
+- **Link-Loss Fail-Safe:** If both MQTT and ESP-NOW are silent `> 20 s` (`WATLVL_HOLD_TIMEOUT_MS`), `lvl` becomes `null` and Auto mode forces pump OFF.
+- **Max Continuous Run Cutoff:** `30 minutes` (`1,800,000 ms`) continuous run latches a safety lockout (pump OFF) until a new mode command (`pump_auto`, `pump_on`, `pump_off`) is received.
+
+---
+
+## 5. Subscribed Command Reference (Client -> Node)
+
+> **Important:** Publish all commands with **QoS `0`** and **`retain: false`**. Keep JSON compact (no unnecessary whitespace) so payloads stay strictly inside the firmware parser byte caps.
+
+### 5.1 Water Monitor Node — `water_monitor/node_water_monitor/cmd`
+
+#### 1) Hot-Swap Water DS18B20 ROM (`wrom`)
+Assigns any DS18B20 probe on the 1-Wire bus as the primary `ds18b20.water` sensor (persisted in both ESP-07 flash EEPROM and Leonardo A/B AVR EEPROM).
+```json
+{"cmd":"wrom","rom":"2814552a190100aa"}
+```
+Restore compiled factory default ROM (`280000000000008c`):
+```json
+{"cmd":"wrom","rom":"default"}
+```
+- **Max Payload:** `128 B` (min `22 B`).
+- **Validation Rules (MUST verify client-side before sending):**
+  - Either exact literal `"default"` OR exactly **16 hexadecimal characters** (`0-9`, `a-f`).
+  - Byte 0 MUST be `0x28` (DS18B20 family code).
+  - Byte 7 MUST equal the **Maxim/Dallas 1-Wire CRC-8** (reflected polynomial `0x8C`, initial value `0x00`) over bytes `0..6`.
+
+#### 2) 1-Point TDS Calibration (`tds_cal`)
+Computes and persists the cell constant `k25` in ESP-07 EEPROM using the current live `probes.r[0]` (`P0–P1`) resistance and either the live `ds18b20.water` temperature or an explicit override `t`.
+```json
+{"cmd":"tds_cal","ppm":500}
+```
+With explicit water temperature override (`°C`):
+```json
+{"cmd":"tds_cal","ppm":1615,"t":25.81}
+```
+Disable TDS calculation (`k25 = 0`):
+```json
+{"cmd":"tds_cal","ppm":0}
+```
+- **Max Payload:** `128 B` (min `22 B`).
+- **Validation Rules:**
+  - `ppm`: integer `0..9999` (use `1..9999` for calibration; `0` clears `k25`).
+  - `t` (optional): non-negative decimal `0` to `60.00` °C (up to 2 decimal places). If omitted, `ds18b20.water.t` must currently be valid on the device.
+  - Device precondition: Live `probes.r[0] - r_lead` must be within `[40, 15000] Ω`.
+- **Firmware Calibration Math:**
+  - `f_cal = 1 + (alpha_pct10 / 1000) * (T_cal - 25)` (clamped to `[0.2, 3.0]`)
+  - `k25 = ppm * (r1 - r_lead) * f_cal`
+  - Live `ppm = k25 / ((r1 - r_lead) * f_now)`
+
+#### 3) Reset ESP-07 TDS & Runtime Config Defaults (`tds_reset`)
+Restores **all** ESP-07 EEPROM runtime parameters (`k25`, `alpha`, `r_lead`, `wet_on`, `wet_off`, `u_empty`, `u_full`, custom `wrom` flag) to compiled defaults and clears TDS 24h stats.
+```json
+{"cmd":"tds_reset"}
+```
+- **Max Payload:** `128 B` (min `14 B`).
+
+#### 4) Patch ESP-07 Runtime Thresholds, TDS & Ultrasonic Geometry (`cfg`)
+Updates one or more ESP-07 runtime settings atomically in a single EEPROM write. Omitted fields keep their current values.
+```json
+{"cmd":"cfg","k25":225660,"alpha":20,"r_lead":0,"wet_on":820,"wet_off":880,"u_empty":1200,"u_full":180}
+```
+Minimal single-field patch example:
+```json
+{"cmd":"cfg","wet_on":800,"wet_off":860}
+```
+Disable ultrasonic `ulvl` mapping:
+```json
+{"cmd":"cfg","u_empty":0,"u_full":0}
+```
+- **Max Payload:** `192 B` (min `13 B`). At least one parameter key is required.
+- **Parameter Constraints (verified against `mqtt_mgr.cpp`, `tds_mgr.cpp`, `leo_uart.cpp`):**
+
+| Key | Wire Type | Allowed Range | Default | Scaling / Validation Notes |
+|---|---|---|---|---|
+| `k25` | `uint32` | `0..50000000` | `225660` | Cell constant (`0` disables TDS). Changing resets 24h TDS stats. |
+| `alpha` | `uint16` | `0..50` | `20` | **Integer tenths of `%/°C`** (`20` = `2.0 %/°C`, `25` = `2.5 %/°C`, max `5.0 %/°C`). |
+| `r_lead` | `uint16` | `0..500` | `0` | Series probe cable/contact offset in `Ω`. |
+| `wet_on` | `uint16` | `1..1022` | `820` | Schmitt wet threshold (`adc < wet_on` -> wet). **Must satisfy `wet_on < wet_off`**. |
+| `wet_off` | `uint16` | `2..1023` | `880` | Schmitt dry threshold (`adc > wet_off` -> dry). **Must satisfy `wet_on < wet_off`**. |
+| `u_empty` | `uint16` | `0` or `2..4500` | `0` | Empty-tank ultrasonic distance in `mm` (larger number). |
+| `u_full` | `uint16` | `0` or `1..4499` | `0` | Full-tank ultrasonic distance in `mm` (smaller number). |
+
+- **Ultrasonic Cross-Field Rule:** Either set **both `u_empty: 0` and `u_full: 0`** (disables `ulvl` -> `null`), OR set **`1 <= u_full < u_empty <= 4500`**. Note: `mqtt_parse_cfg_cmd` accepts integers up to `5000`, but `tds_mgr.cpp` (`ulvl_cfg_valid`) rejects `u_empty > 4500`, and `leo_uart.cpp` requires `u_full > 0` to emit `ulvl`.
+
+#### 5) Restart Water Monitor (Arduino Leonardo) (`reboot`)
+```json
+{"cmd":"reboot"}
+```
+- **Max Payload:** `128 B` (min `14 B`).
+- **Behavior:** ESP-07 queues `{"cmd":"reboot"}\n` over UART0 to Leonardo, which drains active TX and performs a clean WDT reset. Always guard behind a confirmation dialog in UIs.
+
+---
+
+### 5.2 Pump Controller Node — `water_monitor/node_pump_controller/cmd`
+
+- **Max Payload:** `128 B` (min `12 B`). Publish with QoS `0`, `retain: false`.
+
+| Command Payload | Effect |
+|---|---|
+| `{"cmd":"pump_auto"}` | Switch to Automatic mode (ON when `lvl <= 1`, OFF when `lvl >= 5`); clears 30-min run lockout. |
+| `{"cmd":"pump_on"}` | Manual ON (still honors full-tank cutoff `lvl >= 5` and 30-min max-run cutoff); clears lockout. |
+| `{"cmd":"pump_off"}` | Manual OFF (forces relay OFF immediately). |
+| `{"cmd":"reboot"}` | Forces pump relay OFF, shuts down MQTT cleanly, and restarts the ESP-12F. |
+
+---
+
+## 6. Reference Maxim/Dallas CRC-8 Validator (TypeScript / JS)
+
+Use this exact reflected CRC-8 (`0x8C`) check before allowing a user to submit `{"cmd":"wrom","rom":"..."}`:
+
+```ts
+export function crc8Maxim(bytes: Uint8Array, len = bytes.length): number {
+  let crc = 0;
+  for (let i = 0; i < len; i++) {
+    let cur = bytes[i] ?? 0;
+    for (let b = 0; b < 8; b++) {
+      const mix = (crc ^ cur) & 0x01;
+      crc >>= 1;
+      if (mix !== 0) crc ^= 0x8c;
+      cur >>= 1;
+    }
+  }
+  return crc;
+}
+
+export function isValidDs18b20Rom(hex16: string): boolean {
+  const s = hex16.trim().toLowerCase();
+  if (!/^[0-9a-f]{16}$/.test(s)) return false;
+  const bytes = new Uint8Array(8);
+  for (let i = 0; i < 8; i++) bytes[i] = Number.parseInt(s.slice(i * 2, i * 2 + 2), 16);
+  return bytes[0] === 0x28 && crc8Maxim(bytes, 7) === bytes[7];
+}
+```
+
+---
+
+## 7. Quick Checklist for Webpage / LLM Code Generation
+
+1. **Connect over WebSockets (`ws://<host>:9001`)** with auto-failover across `mqtt.lan -> mqtt.local -> 192.168.1.1` and persistent settings in `localStorage`.
+2. **Subscribe to `water_monitor/#`** and route messages strictly by exact topic suffix (`/esp8266`, `/watlvl`, `/leonardo`, `/telemetry`).
+3. **Never crash on partial or `null` telemetry:** validate every JSON field at runtime; handle `null` tuples/rails/probes gracefully and flag `watlvl.wlvl === null` (when probes are present) as an anomalous probe pattern.
+4. **Detect `{}` LWT payloads** on `/esp8266` and `/telemetry` as **Offline**, and track per-topic staleness against the `4 s` publish cadence.
+5. **Render dynamic DS18B20 keys** (any 16-hex-char key under `ds18b20` other than `"water"`) dynamically as sensors are plugged/unplugged, with a one-click **"Set as Water Probe"** action (`wrom`).
+6. **Validate all `/cmd` inputs client-side** (CRC-8 for `wrom`, `wet_on < wet_off`, `alpha` entered in `%/°C` and multiplied by `10`, `u_empty`/`u_full` pair rule, byte-length limits) and always publish with `qos: 0, retain: false`.

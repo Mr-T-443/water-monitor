@@ -1,0 +1,516 @@
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "config.h"
+#include "espnow_link.h"
+#include "leo_uart.h"
+#include "mqtt_mgr.h"
+#include "ota_mgr.h"
+#include "status_led.h"
+#include "tds_mgr.h"
+#include "wifi_mgr.h"
+
+static void feed_str(leo_uart_t *ctx, const char *s, uint32_t now_ms) {
+    while (*s) {
+        (void)leo_uart_feed_byte(ctx, *s++, now_ms);
+    }
+}
+
+static bool eval_esp_reboot(uint64_t uptime_ms, bool ota_busy, bool uart_tx_busy) {
+    if (ota_busy || uart_tx_busy) return false;
+    return (uptime_ms / 1000ULL) >= (uint64_t)ESP_REBOOT_UPTIME_S;
+}
+
+static void test_wifi_backoff_and_intervals(void) {
+    assert(wifi_next_backoff_ms(0UL) == WIFI_RECONNECT_MIN_MS);
+    assert(wifi_next_backoff_ms(WIFI_RECONNECT_MIN_MS) == 2000UL);
+    assert(wifi_next_backoff_ms(15000UL) == WIFI_RECONNECT_MAX_MS);
+    assert(wifi_next_backoff_ms(WIFI_RECONNECT_MAX_MS) == WIFI_RECONNECT_MAX_MS);
+    assert(wifi_next_backoff_ms(UINT32_MAX) == WIFI_RECONNECT_MAX_MS);
+    assert(NTP_SYNC_INTERVAL_MS == 3600000UL);
+    assert(NTP_RETRY_UNSYNCED_MS == 60000UL);
+    assert(MQTT_STATUS_INTERVAL_MS == 4000UL);
+    assert(ESP_REBOOT_UPTIME_S == 604800UL);
+
+    uint64_t seven_days_ms = (uint64_t)ESP_REBOOT_UPTIME_S * 1000ULL;
+    assert(!eval_esp_reboot(seven_days_ms - 1ULL, false, false));
+    assert(eval_esp_reboot(seven_days_ms, false, false));
+    assert(!eval_esp_reboot(seven_days_ms + 5000ULL, true, false));
+    assert(!eval_esp_reboot(seven_days_ms + 5000ULL, false, true));
+}
+
+static void test_watlvl_extraction_and_espnow_packet(void) {
+    leo_uart_t ctx;
+    leo_uart_state_init(&ctx);
+
+    watlvl_sample_t s;
+    const char *f0 = "{\"ep\":1,\"probes\":{\"adc\":[1020,1021,1022,1022,1023]},\"usonic\":{\"mm\":null}}\n";
+    const char *f3 = "{\"ep\":2,\"probes\":{\"adc\":[300,305,310,1021,1022]},\"usonic\":{\"mm\":[412,410,405,418]}}\n";
+    const char *f_hyst = "{\"ep\":3,\"probes\":{\"adc\":[300,305,850,1021,1022]},\"usonic\":{\"mm\":[390,400,385,410]}}\n";
+    const char *f_anom = "{\"ep\":4,\"probes\":{\"adc\":[300,950,310,320,1022]},\"usonic\":{\"mm\":[380,382,375,390]}}\n";
+    const char *f_heal = "{\"ep\":5,\"probes\":{\"adc\":[300,310,315,320,1022]},\"usonic\":{\"mm\":null}}\n";
+    const char *f5 = "{\"ep\":6,\"probes\":{\"adc\":[280,285,290,295,300]},\"usonic\":{\"mm\":[120,121,119,122]}}\n";
+    const char *fnull = "{\"ep\":7,\"probes\":{\"adc\":[null,null,null,null,null]},\"usonic\":{\"mm\":null}}\n";
+    const char *f_bad = "{\"ep\":8,\"probes\":{\"adc\":[300,1024,310,320,330]}}\n";
+
+    assert(leo_uart_extract_watlvl(&ctx, f0, (uint16_t)strlen(f0), &s) && s.has_wlvl && s.wlvl == 0U && !s.has_mm);
+    assert(leo_uart_extract_watlvl(&ctx, f3, (uint16_t)strlen(f3), &s) && s.has_wlvl && s.wlvl == 3U && s.has_mm && s.mm == 412U);
+    // Schmitt hysteresis: P3 at 850 (between 820 and 880) remains wet -> wlvl still 3
+    assert(leo_uart_extract_watlvl(&ctx, f_hyst, (uint16_t)strlen(f_hyst), &s) && s.has_wlvl && s.wlvl == 3U && s.has_mm && s.mm == 390U);
+    // Impossible wet-above-dry anomaly (P2 dry while P3/P4 wet): wlvl -> null while mm stays valid
+    assert(leo_uart_extract_watlvl(&ctx, f_anom, (uint16_t)strlen(f_anom), &s) && !s.has_wlvl && s.has_mm && s.mm == 380U);
+    // Self-heals immediately once probes become contiguous again
+    assert(leo_uart_extract_watlvl(&ctx, f_heal, (uint16_t)strlen(f_heal), &s) && s.has_wlvl && s.wlvl == 4U && !s.has_mm);
+    assert(leo_uart_extract_watlvl(&ctx, f5, (uint16_t)strlen(f5), &s) && s.has_wlvl && s.wlvl == 5U && s.has_mm && s.mm == 120U);
+    assert(leo_uart_extract_watlvl(&ctx, fnull, (uint16_t)strlen(fnull), &s) && !s.has_wlvl && !s.has_mm);
+    assert(!leo_uart_extract_watlvl(&ctx, f_bad, (uint16_t)strlen(f_bad), &s));
+
+    // ESP-NOW link verification state helper
+    espnow_tx_t en;
+    memset(&en, 0, sizeof(en));
+    assert(!espnow_tx_link_up(&en, 5000UL));
+    en.configured = true; en.ready = true; en.peer_added = true;
+    en.link_alive = true; en.last_ack_ms = 4000UL;
+    assert(espnow_tx_link_up(&en, 5000UL));
+    assert(!espnow_tx_link_up(&en, 4000UL + ESPNOW_LINK_STALE_MS + 1UL));
+
+    // Default ESP-NOW peer MAC must be blank (all zeros)
+    const uint8_t default_mac[6] = ESPNOW_PEER_MAC;
+    assert(!espnow_mac_is_configured(default_mac));
+    const uint8_t valid_mac[6] = {0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33};
+    assert(espnow_mac_is_configured(valid_mac));
+
+    // Pack and unpack 16-byte ESP-NOW fallback frame with CRC-16
+    watlvl_espnow_pkt_t pkt;
+    espnow_pack_watlvl(&pkt, 42UL, 1795292700UL, 4U, false);
+    assert(sizeof(pkt) == 16U);
+
+    watlvl_espnow_pkt_t decoded;
+    memset(&decoded, 0, sizeof(decoded));
+    assert(espnow_unpack_watlvl(reinterpret_cast<const uint8_t *>(&pkt), sizeof(pkt), &decoded));
+    assert(decoded.seq == 42UL);
+    assert(decoded.epoch_s == 1795292700UL);
+    assert(decoded.level == 4U);
+    assert(decoded.flags == 0U);
+
+    // Corrupt single byte -> CRC check must fail
+    uint8_t raw[sizeof(pkt)];
+    memcpy(raw, &pkt, sizeof(pkt));
+    raw[8] ^= 0x01U;
+    assert(!espnow_unpack_watlvl(raw, sizeof(raw), &decoded));
+}
+
+static void test_mqtt_failover_and_isolated_outboxes(void) {
+    assert(strcmp(DEVICE_HOSTNAME, "node_water_monitor") == 0);
+    assert(strcmp(MQTT_TOPIC_LEONARDO, "water_monitor/node_water_monitor/leonardo") == 0);
+    assert(strcmp(MQTT_TOPIC_WATLVL, "water_monitor/node_water_monitor/watlvl") == 0);
+    assert(strcmp(MQTT_TOPIC_ESP8266, "water_monitor/node_water_monitor/esp8266") == 0);
+    assert(strcmp(mqtt_broker_host(0U), MQTT_BROKER_1) == 0);
+    assert(strcmp(mqtt_broker_host(1U), MQTT_BROKER_2) == 0);
+    assert(strcmp(mqtt_broker_host(2U), MQTT_BROKER_3) == 0);
+    assert(mqtt_next_broker_idx(0U) == 1U);
+    assert(mqtt_next_broker_idx(1U) == 2U);
+    assert(mqtt_next_broker_idx(2U) == 0U);
+
+    assert(mqtt_next_backoff_ms(0UL) == MQTT_RECONNECT_MIN_MS);
+    assert(mqtt_next_backoff_ms(MQTT_RECONNECT_MIN_MS) == 2000UL);
+    assert(mqtt_next_backoff_ms(MQTT_RECONNECT_MAX_MS) == MQTT_RECONNECT_MAX_MS);
+
+    uint32_t ip_be = 0U;
+    assert(mqtt_parse_ipv4_literal("192.168.1.1", &ip_be));
+    assert(ip_be == 0x0101A8C0UL);
+    assert(!mqtt_parse_ipv4_literal("mqtt.lan", &ip_be));
+    assert(!mqtt_parse_ipv4_literal("192.168.1.999", &ip_be));
+    assert(!mqtt_parse_ipv4_literal("192.168.1", &ip_be));
+
+    const uint8_t rbt_msg[] = "{\"cmd\":\"re" "boot\"}";
+    const uint8_t rbt_ws[]  = " { \"cmd\" : \"re" "boot\" } ";
+    const uint8_t rbt_trap[] = "{\"note\":\"{\\\"cmd\\\":\\\"re" "boot\\\"}\"}";
+    assert(mqtt_payload_has_reboot_cmd(rbt_msg, sizeof(rbt_msg) - 1U));
+    assert(mqtt_payload_has_reboot_cmd(rbt_ws, sizeof(rbt_ws) - 1U));
+    assert(!mqtt_payload_has_reboot_cmd(rbt_trap, sizeof(rbt_trap) - 1U));
+    assert(!mqtt_payload_has_reboot_cmd((const uint8_t *)"{\"cmd\":\"noop\"}", 14U));
+    assert(!mqtt_payload_has_reboot_cmd((const uint8_t *)"{\"note\":\"re" "boot\"}", 17U));
+    assert(!mqtt_payload_has_reboot_cmd((const uint8_t *)"{\"re" "boot\":true}", 15U));
+
+    uint16_t cal_ppm = 0U;
+    bool cal_has_t = false;
+    int16_t cal_t = 0;
+    const char *tds1 = "{\"cmd\":\"tds_cal\",\"ppm\":420,\"t\":26.75}";
+    assert(mqtt_parse_tds_cal_cmd(reinterpret_cast<const uint8_t *>(tds1),
+                                  strlen(tds1), &cal_ppm, &cal_has_t, &cal_t));
+    assert(cal_ppm == 420U && cal_has_t && cal_t == 2675);
+    const char *tds2 = "{\"cmd\":\"tds_cal\",\"ppm\":510}";
+    assert(mqtt_parse_tds_cal_cmd(reinterpret_cast<const uint8_t *>(tds2),
+                                  strlen(tds2), &cal_ppm, &cal_has_t, &cal_t));
+    assert(cal_ppm == 510U && !cal_has_t);
+    const char *tds_clr = "{\"cmd\":\"tds_cal\",\"ppm\":0}";
+    assert(mqtt_parse_tds_cal_cmd(reinterpret_cast<const uint8_t *>(tds_clr),
+                                  strlen(tds_clr), &cal_ppm, &cal_has_t, &cal_t));
+    assert(cal_ppm == 0U && !cal_has_t);
+    const char *tds_bad = "{\"cmd\":\"tds_cal\",\"ppm\":420,\"t\":75.0}";
+    assert(!mqtt_parse_tds_cal_cmd(reinterpret_cast<const uint8_t *>(tds_bad),
+                                   strlen(tds_bad), &cal_ppm, &cal_has_t, &cal_t));
+
+    // Verify independent JSONL outbox isolation across Leonardo, /watlvl, and ESP8266 streams
+    mqtt_mgr_t mgr;
+    mqtt_mgr_init(&mgr);
+    watlvl_sample_t wl_sample = { true, 3U, false, 0U, true, 412U };
+    assert(mqtt_mgr_enqueue_watlvl(&mgr, &wl_sample, 1795292700UL) == 1UL);
+    assert(mgr.watlvl_outbox.count == 1U);
+    const mqtt_watlvl_slot_t *wl_head = mqtt_watlvl_outbox_peek(&mgr.watlvl_outbox);
+    assert(wl_head != nullptr &&
+           strcmp(wl_head->payload, "{\"ep\":1795292700,\"wlvl\":3,\"ulvl\":null,\"mm\":412}\n") == 0);
+    watlvl_sample_t wl_anom = { false, 0U, false, 0U, false, 0U };
+    assert(mqtt_mgr_enqueue_watlvl(&mgr, &wl_anom, 1795292704UL) == 2UL);
+    mqtt_watlvl_outbox_pop(&mgr.watlvl_outbox);
+    wl_head = mqtt_watlvl_outbox_peek(&mgr.watlvl_outbox);
+    assert(wl_head != nullptr &&
+           strcmp(wl_head->payload, "{\"ep\":1795292704,\"wlvl\":null,\"ulvl\":null,\"mm\":null}\n") == 0);
+
+    const char *esp_sample =
+        "{\"ep\":1795292700,\"host\":\"node_water_monitor.local\",\"ip\":\"192.168.1.42\",\"rssi\":-54,"
+        "\"up\":3604,\"mem\":[39808,42112],\"el\":1}\n";
+    assert(mqtt_mgr_enqueue_esp8266(&mgr, esp_sample, (uint16_t)strlen(esp_sample)));
+
+    char msg[32];
+    for (uint8_t i = 0; i < MQTT_LEO_OUTBOX_SLOTS + 2U; i++) {
+        int n = snprintf(msg, sizeof(msg), "{\"seq\":%u}\n", (unsigned int)i);
+        assert(mqtt_mgr_enqueue_leonardo(&mgr, msg, (uint16_t)n));
+    }
+    assert(mgr.leo_outbox.count == MQTT_LEO_OUTBOX_SLOTS);
+    assert(mgr.leo_outbox.dropped == 2U);
+    assert(mgr.watlvl_outbox.count == 1U);
+    assert(mgr.watlvl_outbox.dropped == 0U);
+    assert(mgr.esp_outbox.count == 1U);
+    assert(mgr.esp_outbox.dropped == 0U);
+
+    const mqtt_leo_slot_t *leo_head = mqtt_leo_outbox_peek(&mgr.leo_outbox);
+    assert(leo_head != nullptr && strcmp(leo_head->payload, "{\"seq\":2}\n") == 0);
+    mqtt_leo_outbox_pop(&mgr.leo_outbox);
+    leo_head = mqtt_leo_outbox_peek(&mgr.leo_outbox);
+    assert(leo_head != nullptr && strcmp(leo_head->payload, "{\"seq\":3}\n") == 0);
+
+    const mqtt_esp_slot_t *esp_head = mqtt_esp_outbox_peek(&mgr.esp_outbox);
+    assert(esp_head != nullptr && strcmp(esp_head->payload, esp_sample) == 0);
+}
+
+static void test_leo_uart_rx_and_tx(void) {
+    leo_uart_t ctx;
+    leo_uart_state_init(&ctx);
+
+    feed_str(&ctx, "\r\n ets Jan  8 2013,rst cause:2\r\n", 1000UL);
+    assert(ctx.frames_ok == 0U);
+    assert(ctx.frames_bad == 1U);
+
+    assert(!leo_uart_feed_byte(&ctx, '{', 2000UL));
+    assert(!leo_uart_feed_byte(&ctx, '\0', 2000UL));
+    assert(!leo_uart_feed_byte(&ctx, '}', 2000UL));
+    assert(!leo_uart_feed_byte(&ctx, '\n', 2000UL));
+    assert(ctx.frames_ok == 0U);
+    assert(ctx.frames_bad == 2U);
+
+    const char *sample =
+        "{\"ep\":1795292700,\"sht40\":{\"t\":[24.35,23.80,22.10,25.40],\"rh\":[51.20,50.95,48.00,55.10]},"
+        "\"bmp280\":{\"t\":[24.42,23.90,22.18,25.48],\"p\":[987.42,987.00,985.80,988.90],\"alt\":[218.5,220.0,206.0,232.4]},"
+        "\"ds18b20\":{\"water\":{\"t\":[26.69,26.69,26.69,26.69]},\"28729046000000b6\":{\"t\":[28.69,28.69,28.69,28.69]},"
+        "\"288d4ac0000000d3\":{\"t\":[27.75,27.72,27.69,27.75]},\"28a3035500000011\":{\"t\":[29.13,29.13,29.13,29.13]},"
+        "\"28a4045500000022\":{\"t\":[30.00,30.00,30.00,30.00]},\"28a5055500000033\":{\"t\":[20.00,20.00,20.00,20.00]}},"
+        "\"ina3221\":{\"24v\":{\"v\":24.104,\"i\":420.4,\"w\":10.130,\"sv\":42.04},"
+        "\"5v\":{\"v\":4.984,\"i\":80.0,\"w\":0.398,\"sv\":8.00},\"3.3v\":{\"v\":3.344,\"i\":77.0,\"w\":0.257,\"sv\":7.70}},"
+        "\"probes\":{\"adc\":[300,300,300,1023,1023],\"v\":[1.466,1.466,1.466,5.000,5.000],\"r\":[450,480,510,null,null],\"tds\":null},"
+        "\"rain\":{\"adc\":512,\"v\":2.502},\"usonic\":{\"mm\":[1250,1250,1200,1300]},\"cpu\":[27,27,25,30],\"up\":12,\"rbt\":604788,\"mem\":[2277,283]}\n";
+    size_t slen = strlen(sample);
+    for (size_t i = 0; i + 1U < slen; i++) {
+        assert(!leo_uart_feed_byte(&ctx, sample[i], 5000UL));
+    }
+    assert(leo_uart_feed_byte(&ctx, sample[slen - 1U], 5000UL));
+    assert(ctx.frames_ok == 1U);
+    assert(ctx.last_frame_len == slen);
+    assert(strcmp(ctx.rx_line, sample) == 0);
+
+    char tx[32];
+    uint32_t t0 = 0xFFFFFFF0UL;
+    assert(leo_uart_next_tx(&ctx, t0, true, 1795292700UL, false, tx, sizeof(tx)) > 0U);
+    assert(strcmp(tx, "{\"ep\":1795292700}\n") == 0);
+    assert(leo_uart_next_tx(&ctx, t0 + 2000UL, true, 1795292702UL, false, tx, sizeof(tx)) == 0U);
+
+    leo_uart_request_reboot(&ctx);
+    assert(leo_uart_has_pending_tx(&ctx));
+    assert(leo_uart_next_tx(&ctx, t0 + 2500UL, true, 1795292702UL, true, tx, sizeof(tx)) == 0U);
+    assert(leo_uart_next_tx(&ctx, t0 + 2600UL, true, 1795292702UL, false, tx, sizeof(tx)) > 0U);
+    assert(!leo_uart_has_pending_tx(&ctx));
+    assert(strcmp(tx, "{\"cmd\":\"re" "boot\"}\n") == 0);
+}
+
+static void test_status_led_and_fuzz(void) {
+    status_led_t led;
+    memset(&led, 0, sizeof(led));
+    assert(status_led_eval(&led, STATUS_LED_WIFI_WAIT_MS, false, false, false));
+    assert(!status_led_eval(&led, 5000UL, true, false, false));
+    assert(status_led_eval(&led, 5010UL, true, false, true));
+    assert(!status_led_eval(&led, 6000UL, true, true, false));
+    assert(status_led_eval(&led, 6100UL, true, true, false));
+
+    leo_uart_t ctx;
+    leo_uart_state_init(&ctx);
+    uint32_t seed = 0x9E3779B9UL;
+    uint8_t fuzz_buf[64];
+    for (uint32_t i = 0; i < 50000UL; i++) {
+        seed = seed * 1664525UL + 1013904223UL;
+        char c = (char)(seed >> 24);
+        if ((seed & 0xFFU) == 0U) c = '\n';
+        (void)leo_uart_feed_byte(&ctx, c, i);
+        assert(ctx.rx_len < LEO_LINE_BUF_CAP);
+
+        fuzz_buf[i % sizeof(fuzz_buf)] = (uint8_t)(seed >> 16);
+        watlvl_sample_t fuzz_s;
+        (void)leo_uart_extract_watlvl(&ctx, reinterpret_cast<const char *>(fuzz_buf),
+                                      (uint16_t)(i % sizeof(fuzz_buf)), &fuzz_s);
+        watlvl_espnow_pkt_t pkt;
+        (void)espnow_unpack_watlvl(fuzz_buf, sizeof(pkt), &pkt);
+
+        mqtt_cfg_patch_t fuzz_patch;
+        (void)mqtt_parse_cfg_cmd(fuzz_buf, (size_t)(i % sizeof(fuzz_buf)), &fuzz_patch);
+    }
+}
+
+static void test_tds_mgr_calc_and_persistence(void) {
+    tds_mgr_test_reset_eeprom();
+    tds_mgr_t mgr;
+    tds_mgr_init(&mgr, 1000UL);
+    assert(mgr.cfg.tds_k25 == ESP_CFG_TDS_K25_DEFAULT);
+    assert(mgr.cfg.tds_alpha_pct10 == ESP_CFG_TDS_ALPHA_PCT10);
+    assert(mgr.cfg.wet_on_adc == PROBE_WET_ON_ADC);
+    assert(mgr.cfg.wet_off_adc == PROBE_WET_OFF_ADC);
+
+    // Real 2L jug live values: 137..138 Ohm @ 25.81 C -> mean ~1615 ppm (1590/1640 meters)
+    char line[MQTT_LEO_PAYLOAD_MAX];
+    const char *raw_137 =
+        "{\"ep\":1,\"ds18b20\":{\"water\":{\"t\":[25.81,25.81,25.81,25.81]}},"
+        "\"probes\":{\"adc\":[112,76,111,112,77],\"v\":[0.5,0.4,0.5,0.5,0.4],"
+        "\"r\":[137,87,95,115,92],\"ra\":[87,95,115,92],\"tds\":null}}\n";
+    uint16_t len = (uint16_t)strlen(raw_137);
+    memcpy(line, raw_137, len + 1U);
+    tds_mgr_process_frame(&mgr, 2000UL, line, &len, (uint16_t)sizeof(line));
+    assert(mgr.live_valid && mgr.live_ppm == 1621U);
+    assert(strstr(line, "\"tds\":[1621,1621,1621,1621]") != nullptr);
+
+    const char *raw_138 =
+        "{\"ep\":2,\"ds18b20\":{\"water\":{\"t\":[25.81,25.81,25.81,25.81]}},"
+        "\"probes\":{\"adc\":[112,76,111,112,77],\"v\":[0.5,0.4,0.5,0.5,0.4],"
+        "\"r\":[138,87,95,115,92],\"tds\":null}}\n";
+    len = (uint16_t)strlen(raw_138);
+    memcpy(line, raw_138, len + 1U);
+    tds_mgr_process_frame(&mgr, 4000UL, line, &len, (uint16_t)sizeof(line));
+    assert(mgr.live_valid && mgr.live_ppm == 1609U);
+    assert(strstr(line, "\"tds\":[1609,1615,1609,1621]") != nullptr);
+
+    // Temperature compensation invariance (+10 C warm -> R drops ~1/1.2)
+    uint16_t warm_ppm = tds_calc_ppm(mgr.cfg.tds_k25, 115U, 3581,
+                                     mgr.cfg.tds_alpha_pct10, mgr.cfg.tds_r_lead_ohm);
+    assert(warm_ppm >= 1605U && warm_ppm <= 1625U);
+
+    // Missing water temperature or out-of-range R keeps tds as null honestly
+    const char *raw_no_t =
+        "{\"ep\":3,\"ds18b20\":{\"water\":{\"t\":null}},"
+        "\"probes\":{\"adc\":[112,76,111,112,77],\"v\":[0.5,0.4,0.5,0.5,0.4],"
+        "\"r\":[138,87,95,115,92],\"tds\":null}}\n";
+    len = (uint16_t)strlen(raw_no_t);
+    memcpy(line, raw_no_t, len + 1U);
+    tds_mgr_process_frame(&mgr, 6000UL, line, &len, (uint16_t)sizeof(line));
+    assert(strstr(line, "\"tds\":null") != nullptr);
+
+    // 24h rollover resets min/max/avg epoch
+    len = (uint16_t)strlen(raw_138);
+    memcpy(line, raw_138, len + 1U);
+    tds_mgr_process_frame(&mgr, TDS_STATS_DAY_MS + 2000UL, line, &len, (uint16_t)sizeof(line));
+    assert(mgr.st_cnt == 1U && mgr.st_min == 1609U && mgr.st_max == 1609U);
+
+    // Live MQTT-style recalibration persists across re-init; corrupt EEPROM falls back safely
+    assert(tds_mgr_calibrate(&mgr, 1000U, true, 2500));
+    uint32_t saved_k25 = mgr.cfg.tds_k25;
+    tds_mgr_t mgr2;
+    tds_mgr_init(&mgr2, 100UL);
+    assert(mgr2.cfg.tds_k25 == saved_k25);
+    assert(tds_mgr_calibrate(&mgr2, 0U, false, 0));
+    assert(mgr2.cfg.tds_k25 == 0UL);
+    tds_mgr_test_corrupt_eeprom();
+    tds_mgr_init(&mgr2, 200UL);
+    assert(mgr2.cfg.tds_k25 == ESP_CFG_TDS_K25_DEFAULT);
+    tds_mgr_reset_defaults(&mgr2);
+    assert(mgr2.cfg.tds_k25 == ESP_CFG_TDS_K25_DEFAULT);
+}
+
+static void test_runtime_cfg_and_ulvl(void) {
+    tds_mgr_test_reset_eeprom();
+    tds_mgr_t mgr;
+    tds_mgr_init(&mgr, 100UL);
+
+    const char *cfg_json =
+        "{\"cmd\":\"cfg\",\"wet_on\":750,\"wet_off\":850,"
+        "\"u_empty\":1200,\"u_full\":200,\"r_lead\":12,\"alpha\":21}";
+    mqtt_cfg_patch_t patch{};
+    assert(mqtt_parse_cfg_cmd(reinterpret_cast<const uint8_t *>(cfg_json),
+                              strlen(cfg_json), &patch));
+    assert(patch.wet_on_adc == 750U && patch.wet_off_adc == 850U);
+    assert(patch.ulvl_empty_mm == 1200U && patch.ulvl_full_mm == 200U);
+    assert(patch.r_lead_ohm == 12U && patch.alpha_pct10 == 21U);
+
+    esp_runtime_cfg_t next = mgr.cfg;
+    next.wet_on_adc = patch.wet_on_adc;
+    next.wet_off_adc = patch.wet_off_adc;
+    next.ulvl_empty_mm = patch.ulvl_empty_mm;
+    next.ulvl_full_mm = patch.ulvl_full_mm;
+    next.tds_r_lead_ohm = patch.r_lead_ohm;
+    next.tds_alpha_pct10 = patch.alpha_pct10;
+    assert(tds_mgr_apply_cfg(&mgr, &next));
+
+    // Reject inverted thresholds
+    esp_runtime_cfg_t bad = next;
+    bad.wet_on_adc = 900U;
+    bad.wet_off_adc = 800U;
+    assert(!tds_mgr_apply_cfg(&mgr, &bad));
+
+    const char *rst_json = "{\"cmd\":\"tds_reset\"}";
+    assert(mqtt_payload_has_tds_reset_cmd(
+        reinterpret_cast<const uint8_t *>(rst_json), strlen(rst_json)));
+
+    // Dynamic wet_on/wet_off and ultrasonic ulvl 0..5 formatting
+    leo_uart_t leo;
+    leo_uart_state_init(&leo);
+    watlvl_sample_t ws{};
+    const char *f = "{\"ep\":9,\"probes\":{\"adc\":[700,860,900,900,900]},\"usonic\":{\"mm\":[700,700,700,700]}}\n";
+    assert(leo_uart_extract_watlvl(&leo, f, (uint16_t)strlen(f), &ws,
+                                   next.wet_on_adc, next.wet_off_adc,
+                                   next.ulvl_empty_mm, next.ulvl_full_mm));
+    assert(ws.has_wlvl && ws.wlvl == 1U);
+    assert(ws.has_ulvl && ws.ulvl == 3U);
+
+    char out[MQTT_WATLVL_PAYLOAD_MAX];
+    size_t n = mqtt_format_watlvl_jsonl(out, sizeof(out), &ws, 1795292700UL);
+    assert(n > 0U && strcmp(out, "{\"ep\":1795292700,\"wlvl\":1,\"ulvl\":3,\"mm\":700}\n") == 0);
+}
+
+static uint8_t ds_test_crc8(const uint8_t *data, size_t len) {
+    uint8_t crc = 0U;
+    for (size_t i = 0U; i < len; i++) {
+        uint8_t inbyte = data[i];
+        for (uint8_t j = 0U; j < 8U; j++) {
+            uint8_t mix = (uint8_t)((crc ^ inbyte) & 0x01U);
+            crc >>= 1U;
+            if (mix) crc ^= 0x8CU;
+            inbyte >>= 1U;
+        }
+    }
+    return crc;
+}
+
+static void test_wrom_mqtt_uart_and_eeprom(void) {
+    uint8_t rom[8] = { 0x28U, 0xAAU, 0xBBU, 0xCCU, 0x11U, 0x22U, 0x33U, 0x00U };
+    rom[7] = ds_test_crc8(rom, 7U);
+
+    char cmd_hex[80];
+    snprintf(cmd_hex, sizeof(cmd_hex),
+             "{\"cmd\":\"wrom\",\"rom\":\"%02x%02x%02x%02x%02x%02x%02x%02x\"}",
+             rom[0], rom[1], rom[2], rom[3], rom[4], rom[5], rom[6], rom[7]);
+    bool use_def = true;
+    uint8_t parsed[8] = {0};
+    assert(mqtt_parse_wrom_cmd(reinterpret_cast<const uint8_t *>(cmd_hex),
+                               strlen(cmd_hex), &use_def, parsed));
+    assert(!use_def && memcmp(parsed, rom, 8U) == 0);
+
+    snprintf(cmd_hex, sizeof(cmd_hex),
+             "{ \"cmd\" : \"wrom\" , \"rom\" : \"%02X%02X%02X%02X%02X%02X%02X%02X\" }",
+             rom[0], rom[1], rom[2], rom[3], rom[4], rom[5], rom[6], rom[7]);
+    assert(mqtt_parse_wrom_cmd(reinterpret_cast<const uint8_t *>(cmd_hex),
+                               strlen(cmd_hex), &use_def, parsed));
+    assert(!use_def && memcmp(parsed, rom, 8U) == 0);
+
+    const char *cmd_def = "{\"cmd\":\"wrom\",\"rom\":\"default\"}";
+    assert(mqtt_parse_wrom_cmd(reinterpret_cast<const uint8_t *>(cmd_def),
+                               strlen(cmd_def), &use_def, parsed));
+    assert(use_def);
+
+    const char *bad_cmds[5] = {
+        "{\"cmd\":\"wrom\",\"rom\":\"28aabbcc11223300\"}", // bad CRC8
+        "{\"cmd\":\"wrom\",\"rom\":\"10f3dd7800000033\"}", // wrong family
+        "{\"cmd\":\"wrom\",\"rom\":\"28f3dd780000003\"}",  // short
+        "{\"cmd\":\"wrom\",\"rom\":\"DEFAULT\"}",          // wrong case keyword
+        "{\"cmd\":\"other\",\"rom\":\"default\"}"          // wrong cmd
+    };
+    for (uint8_t i = 0U; i < 5U; i++) {
+        assert(!mqtt_parse_wrom_cmd(reinterpret_cast<const uint8_t *>(bad_cmds[i]),
+                                    strlen(bad_cmds[i]), &use_def, parsed));
+    }
+
+    // UART TX formatting & OTA gating
+    leo_uart_t leo;
+    leo_uart_state_init(&leo);
+    leo_uart_request_wrom(&leo, false, rom);
+    assert(leo_uart_has_pending_tx(&leo));
+    char tx[32];
+    assert(leo_uart_next_tx(&leo, 1000UL, false, 0UL, true, tx, sizeof(tx)) == 0U);
+    size_t tx_n = leo_uart_next_tx(&leo, 1100UL, false, 0UL, false, tx, sizeof(tx));
+    assert(tx_n == 28U && !leo_uart_has_pending_tx(&leo));
+    char expected[32];
+    snprintf(expected, sizeof(expected),
+             "{\"wrom\":\"%02x%02x%02x%02x%02x%02x%02x%02x\"}\n",
+             rom[0], rom[1], rom[2], rom[3], rom[4], rom[5], rom[6], rom[7]);
+    assert(strcmp(tx, expected) == 0);
+
+    leo_uart_request_wrom(&leo, true, nullptr);
+    tx_n = leo_uart_next_tx(&leo, 1200UL, false, 0UL, false, tx, sizeof(tx));
+    assert(tx_n == 19U && strcmp(tx, "{\"wrom\":\"default\"}\n") == 0);
+
+    // P1-09 regression: when both wrom and reboot are pending, wrom transmits first
+    leo_uart_request_reboot(&leo);
+    leo_uart_request_wrom(&leo, false, rom);
+    tx_n = leo_uart_next_tx(&leo, 1300UL, false, 0UL, false, tx, sizeof(tx));
+    assert(tx_n == 28U && strcmp(tx, expected) == 0);
+    tx_n = leo_uart_next_tx(&leo, 1400UL, false, 0UL, false, tx, sizeof(tx));
+    assert(strcmp(tx, "{\"cmd\":\"reboot\"}\n") == 0);
+
+    // Flash EEPROM persistence & idempotency
+    tds_mgr_test_reset_eeprom();
+    tds_mgr_t mgr;
+    tds_mgr_init(&mgr, 100UL);
+    assert(!mgr.cfg.has_custom_wrom);
+
+    uint8_t bad_rom[8];
+    memcpy(bad_rom, rom, 8U);
+    bad_rom[7] ^= 0xFFU;
+    assert(!tds_mgr_set_water_rom(&mgr, false, bad_rom));
+    assert(!mgr.cfg.has_custom_wrom);
+
+    assert(tds_mgr_set_water_rom(&mgr, false, rom));
+    assert(tds_mgr_set_water_rom(&mgr, false, rom)); // idempotent
+    tds_mgr_t mgr2;
+    tds_mgr_init(&mgr2, 200UL);
+    assert(mgr2.cfg.has_custom_wrom && memcmp(mgr2.cfg.water_rom, rom, 8U) == 0);
+
+    tds_mgr_test_corrupt_eeprom();
+    tds_mgr_init(&mgr2, 300UL);
+    assert(!mgr2.cfg.has_custom_wrom);
+
+    assert(tds_mgr_set_water_rom(&mgr2, false, rom));
+    assert(tds_mgr_set_water_rom(&mgr2, true, nullptr));
+    tds_mgr_init(&mgr2, 400UL);
+    assert(!mgr2.cfg.has_custom_wrom);
+}
+
+int main(void) {
+    test_wifi_backoff_and_intervals();
+    test_watlvl_extraction_and_espnow_packet();
+    test_mqtt_failover_and_isolated_outboxes();
+    test_leo_uart_rx_and_tx();
+    test_status_led_and_fuzz();
+    test_tds_mgr_calc_and_persistence();
+    test_runtime_cfg_and_ulvl();
+    test_wrom_mqtt_uart_and_eeprom();
+    printf("ALL ESP8266 UNIT & ADVERSARIAL TESTS PASSED\n");
+    return 0;
+}
