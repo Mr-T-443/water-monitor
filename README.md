@@ -690,7 +690,7 @@ make distclean
 ## 11. Hardware Notes & Troubleshooting
 
 * **ESP-07 Hardware Details (Verified on `/dev/ttyUSB0` via CH340):**
-  * **SoC:** `ESP8266EX`, `26 MHz` crystal, `160 MHz` CPU, `80 KB` RAM, Wi-Fi (`MAC: 68:c6:3a:f2:88:ea`).
+  * **SoC:** `ESP8266EX`, `26 MHz` crystal, `160 MHz` CPU, `80 KB` RAM, Wi-Fi (STA MAC configured via `ESPNOW_WATER_MON_MAC` in `.env`).
   * **Flash:** `1 MB` (`Manufacturer: 68`, `Device: 4014`), `esp07` PlatformIO environment (`337,443 B` / `33.0%` Flash, `33,716 B` / `41.2%` RAM).
 * **ESP-07 Initial USB-UART Flashing & Boot Strapping:**
   * Ensure `CH_PD` (`EN`), `GPIO0`, and `GPIO2` have `10 kΩ` pull-ups to `3.3V` and `GPIO15` has a `10 kΩ` pull-down to `GND`.
