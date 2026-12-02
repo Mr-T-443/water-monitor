@@ -73,6 +73,11 @@ uint16_t espnow_crc16(const uint8_t *data, size_t len) {
     return crc;
 }
 
+uint16_t espnow_us_to_0p1ms(uint32_t rtt_us) {
+    uint32_t tenths = (rtt_us + 50UL) / 100UL;
+    return (tenths > 60000UL) ? 60000U : static_cast<uint16_t>(tenths);
+}
+
 void espnow_pack_watlvl(watlvl_espnow_pkt_t *pkt, uint32_t seq,
                         uint32_t epoch_s, uint8_t level, bool mqtt_ok) {
     if (!pkt) return;
@@ -124,6 +129,32 @@ bool espnow_unpack_hello(const uint8_t *buf, size_t len,
     return true;
 }
 
+void espnow_pack_diag(espnow_diag_pkt_t *pkt, uint8_t kind, uint8_t node_role,
+                      uint32_t token, uint16_t peer_rtt_0p1ms) {
+    if (!pkt) return;
+    pkt->magic          = ESPNOW_DIAG_MAGIC;
+    pkt->token          = token;
+    pkt->kind           = kind;
+    pkt->node_role      = node_role;
+    pkt->peer_rtt_0p1ms = peer_rtt_0p1ms;
+    pkt->reserved       = 0U;
+    pkt->crc16          = espnow_crc16(reinterpret_cast<const uint8_t *>(pkt),
+                                       sizeof(*pkt) - sizeof(pkt->crc16));
+}
+
+bool espnow_unpack_diag(const uint8_t *buf, size_t len, espnow_diag_pkt_t *out) {
+    if (!buf || !out || len != sizeof(espnow_diag_pkt_t)) return false;
+    espnow_diag_pkt_t tmp;
+    memcpy(&tmp, buf, sizeof(tmp));
+    if (tmp.magic != ESPNOW_DIAG_MAGIC) return false;
+    if (tmp.kind != ESPNOW_DIAG_PING && tmp.kind != ESPNOW_DIAG_PONG) return false;
+    uint16_t calc = espnow_crc16(reinterpret_cast<const uint8_t *>(&tmp),
+                                 sizeof(tmp) - sizeof(tmp.crc16));
+    if (calc != tmp.crc16) return false;
+    *out = tmp;
+    return true;
+}
+
 static void copy_mac_from_vol(uint8_t dst[6], const volatile uint8_t src[6]) {
     for (uint8_t i = 0U; i < 6U; i++) dst[i] = src[i];
 }
@@ -139,6 +170,12 @@ bool espnow_tx_link_up(const espnow_tx_t *ctx, uint32_t now_ms) {
         return false;
     }
     return elapsed_ms_safe(now_ms, ctx->last_ack_ms) <= ESPNOW_LINK_STALE_MS;
+}
+
+bool espnow_tx_rtt_0p1ms(const espnow_tx_t *ctx, uint16_t *rtt_out) {
+    if (!ctx || !ctx->rtt_valid) return false;
+    if (rtt_out) *rtt_out = ctx->rtt_0p1ms;
+    return true;
 }
 
 bool espnow_tx_consume_hello(espnow_tx_t *ctx, uint8_t mac_out[6]) {
@@ -164,18 +201,48 @@ static void on_espnow_sent(uint8_t *mac, uint8_t status) {
     }
 }
 
-static void on_espnow_recv(uint8_t *mac, uint8_t *data, uint8_t len) {
-    if (!g_espnow_ctx || !mac || !data) return;
-    if (!espnow_mac_is_valid_unicast(mac)) return;
-    espnow_hello_pkt_t hello;
-    if (!espnow_unpack_hello(data, (size_t)len, &hello)) return;
-    if (hello.node_role != ESPNOW_ROLE_PUMP_ID || memcmp(mac, hello.mac, 6U) != 0) return;
-    g_espnow_ctx->hello_rx_ok++;
-    if (!g_espnow_ctx->hello_pending) {
-        copy_mac_to_vol(g_espnow_ctx->hello_mac, hello.mac);
-        g_espnow_ctx->hello_channel = hello.channel;
-        g_espnow_ctx->hello_pending = true;
+static void handle_diag_rx(espnow_tx_t *ctx, const espnow_diag_pkt_t *diag) {
+    if (diag->node_role != ESPNOW_ROLE_PUMP_ID) return;
+    ctx->link_alive = true;
+    ctx->last_ack_ms = millis();
+    if (diag->kind == ESPNOW_DIAG_PING) {
+        if (!ctx->pong_pending) {
+            ctx->pong_token = diag->token;
+            ctx->pong_pending = true;
+        }
+        return;
     }
+    if (ctx->ping_inflight && diag->token == ctx->ping_seq) {
+        ctx->rtt_0p1ms = espnow_us_to_0p1ms(static_cast<uint32_t>(micros() - ctx->ping_tx_us));
+        ctx->rtt_valid = true;
+        ctx->ping_inflight = false;
+        ctx->ping_miss_streak = 0U;
+        ctx->ping_rx_ok++;
+    }
+}
+
+static void handle_hello_rx(espnow_tx_t *ctx, const uint8_t *mac,
+                            const uint8_t *data, size_t len) {
+    espnow_hello_pkt_t hello;
+    if (!espnow_unpack_hello(data, len, &hello)) return;
+    if (hello.node_role != ESPNOW_ROLE_PUMP_ID || memcmp(mac, hello.mac, 6U) != 0) return;
+    ctx->hello_rx_ok++;
+    if (!ctx->hello_pending) {
+        copy_mac_to_vol(ctx->hello_mac, hello.mac);
+        ctx->hello_pending = true;
+    }
+}
+
+static void on_espnow_recv(uint8_t *mac, uint8_t *data, uint8_t len) {
+    if (!g_espnow_ctx || !mac || !data || !espnow_mac_is_valid_unicast(mac)) return;
+    espnow_diag_pkt_t diag;
+    if (espnow_unpack_diag(data, static_cast<size_t>(len), &diag)) {
+        if (g_espnow_ctx->configured && memcmp(mac, g_espnow_ctx->peer_mac, 6U) == 0) {
+            handle_diag_rx(g_espnow_ctx, &diag);
+        }
+        return;
+    }
+    handle_hello_rx(g_espnow_ctx, mac, data, static_cast<size_t>(len));
 }
 
 bool espnow_tx_set_peer_mac(espnow_tx_t *ctx, const uint8_t mac[6]) {
@@ -191,6 +258,7 @@ bool espnow_tx_set_peer_mac(espnow_tx_t *ctx, const uint8_t mac[6]) {
     memcpy(ctx->peer_mac, mac, 6U);
     ctx->configured = true;
     ctx->link_alive = false;
+    ctx->rtt_valid = false;
     if (ctx->ready) {
         ctx->peer_added = (esp_now_add_peer(ctx->peer_mac, ESP_NOW_ROLE_COMBO,
                                             ctx->active_channel, nullptr, 0U) == 0);
@@ -210,11 +278,11 @@ void espnow_tx_init(espnow_tx_t *ctx, const uint8_t *persisted_mac) {
 
 #if ESPNOW_ENABLED
     (void)wifi_get_macaddr(STATION_IF, ctx->self_mac);
-    wifi_set_channel(ESPNOW_WIFI_CHANNEL);
-    ctx->active_channel = ESPNOW_WIFI_CHANNEL;
+    uint8_t cur_ch = wifi_get_channel();
+    ctx->active_channel = (cur_ch >= 1U && cur_ch <= 14U) ? cur_ch : static_cast<uint8_t>(ESPNOW_WIFI_CHANNEL);
     if (esp_now_init() != 0) return;
 
-    // COMBO role allows TX of WLV1 frames and RX of startup WLVH peer MAC beacons
+    // COMBO role allows TX of WLV1/WLVD frames and RX of WLVH/WLVD from pump controller
     esp_now_set_self_role(ESP_NOW_ROLE_COMBO);
     esp_now_register_send_cb(on_espnow_sent);
     esp_now_register_recv_cb(on_espnow_recv);
@@ -257,6 +325,48 @@ void espnow_tx_sync_channel(espnow_tx_t *ctx, bool wifi_connected, bool wifi_sca
     (void)ctx;
     (void)wifi_connected;
     (void)wifi_scanning;
+#endif
+}
+
+static bool send_diag_pkt(espnow_tx_t *ctx, uint8_t kind, uint32_t token) {
+    uint16_t my_rtt = ctx->rtt_valid ? ctx->rtt_0p1ms : static_cast<uint16_t>(ESPNOW_RTT_INVALID);
+    espnow_diag_pkt_t pkt;
+    espnow_pack_diag(&pkt, kind, ESPNOW_ROLE_MON_ID, token, my_rtt);
+    return esp_now_send(ctx->peer_mac, reinterpret_cast<uint8_t *>(&pkt),
+                        static_cast<int>(sizeof(pkt))) == 0;
+}
+
+static void step_diag_ping(espnow_tx_t *ctx, uint32_t now_ms, bool ota_busy) {
+    if (ctx->ping_inflight) {
+        if (elapsed_ms_safe(now_ms, ctx->ping_tx_ms) >= ESPNOW_PING_TIMEOUT_MS) {
+            ctx->ping_inflight = false;
+            if (++ctx->ping_miss_streak >= 3U) ctx->rtt_valid = false;
+        }
+        return;
+    }
+    if (!ota_busy && elapsed_ms_safe(now_ms, ctx->last_ping_ms) >= ESPNOW_PING_INTERVAL_MS) {
+        ctx->last_ping_ms = now_ms;
+        if (++ctx->ping_seq == 0UL) ctx->ping_seq = 1UL;
+        ctx->ping_tx_ms = now_ms;
+        ctx->ping_tx_us = micros();
+        ctx->ping_inflight = true;
+        if (!send_diag_pkt(ctx, ESPNOW_DIAG_PING, ctx->ping_seq)) {
+            ctx->ping_inflight = false;
+        }
+    }
+}
+
+void espnow_tx_poll(espnow_tx_t *ctx, uint32_t now_ms, bool ota_busy) {
+#if ESPNOW_ENABLED
+    if (!ctx || !ctx->configured || !ctx->ready || !ctx->peer_added) return;
+    if (ctx->pong_pending) {
+        uint32_t tok = ctx->pong_token;
+        ctx->pong_pending = false;
+        (void)send_diag_pkt(ctx, ESPNOW_DIAG_PONG, tok);
+    }
+    step_diag_ping(ctx, now_ms, ota_busy);
+#else
+    (void)ctx; (void)now_ms; (void)ota_busy;
 #endif
 }
 

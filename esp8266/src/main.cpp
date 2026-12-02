@@ -42,8 +42,7 @@ static void on_leo_rx_frame(char *jsonl, uint16_t len, uint16_t cap, void *arg) 
         return;
     }
 
-    uint32_t epoch_s = 0U;
-    uint32_t ep_val = wifi_mgr_get_epoch(&epoch_s) ? epoch_s : 0UL;
+    uint32_t ep_val = g_cached_ep_ok ? g_cached_ep_s : 0UL;
     uint32_t seq = mqtt_mgr_enqueue_watlvl(&g_mqtt_mgr, &sample, ep_val);
 
     // Send on every valid wlvl frame for live link check (el) and seamless MQTT failover
@@ -135,9 +134,10 @@ void setup(void) {
     status_led_init(&g_led);
     tds_mgr_init(&g_tds, now_ms);
     leo_uart_hw_init(&g_uart);
+    // Initialize Wi-Fi STA before esp_now_init() so WiFi.mode() never resets ESP-NOW
+    wifi_mgr_init(&g_wifi, now_ms);
     espnow_tx_init(&g_espnow,
                    g_tds.cfg.has_pump_mac ? g_tds.cfg.pump_mac : nullptr);
-    wifi_mgr_init(&g_wifi, now_ms);
     ota_mgr_init(&g_ota);
     mqtt_mgr_init(&g_mqtt_mgr);
 
@@ -151,12 +151,13 @@ void loop(void) {
     g_uptime_ms += (uint32_t)(now_ms - g_last_ms);
     g_last_ms = now_ms;
 
-    wifi_mgr_poll(&g_wifi, now_ms);
+    wifi_mgr_poll(&g_wifi, now_ms, ota_mgr_is_busy(&g_ota));
     bool wifi_ok = wifi_mgr_is_connected(&g_wifi);
     espnow_tx_sync_channel(&g_espnow, wifi_ok, wifi_mgr_is_connecting(&g_wifi));
 
     ota_mgr_poll(&g_ota, wifi_ok);
     bool ota_busy = ota_mgr_is_busy(&g_ota);
+    espnow_tx_poll(&g_espnow, now_ms, ota_busy);
 
     if (!g_ep_poll_primed || elapsed_ms_safe(now_ms, g_last_ep_ms) >= 500UL) {
         g_ep_poll_primed = true;
@@ -172,7 +173,7 @@ void loop(void) {
     leo_uart_poll(&g_uart, now_ms, g_cached_ep_ok, g_cached_ep_s, ota_busy,
                   on_leo_rx_frame, nullptr);
 
-    mqtt_mgr_poll(&g_mqtt_mgr, now_ms, g_uptime_ms, wifi_ok, ota_busy, &g_espnow);
+    mqtt_mgr_poll(&g_mqtt_mgr, now_ms, g_uptime_ms, wifi_ok, ota_busy, &g_wifi, &g_espnow);
     handle_mqtt_commands();
 
     bool rx_pulse = leo_uart_consume_rx_pulse(&g_uart);

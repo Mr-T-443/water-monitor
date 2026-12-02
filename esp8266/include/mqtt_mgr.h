@@ -164,7 +164,8 @@ bool mqtt_mgr_consume_peer_mac(mqtt_mgr_t *ctx, uint8_t mac_out[6]);
 
 #ifndef UNIT_TEST_HOST
 void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, uint64_t uptime_ms,
-                   bool wifi_connected, bool ota_busy, const espnow_tx_t *en);
+                   bool wifi_connected, bool ota_busy,
+                   const wifi_mgr_t *wifi, const espnow_tx_t *en);
 void mqtt_mgr_shutdown(mqtt_mgr_t *ctx);
 #endif
 

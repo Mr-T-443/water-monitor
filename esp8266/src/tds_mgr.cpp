@@ -85,8 +85,9 @@ static bool nv_write_slot(uint8_t slot, const esp_nv_rec_t *in) {
 #else
 static uint32_t nv_slot_sector(uint8_t slot) {
     uint32_t sec_b = (EEPROM_start - 0x40200000UL) / SPI_FLASH_SEC_SIZE;
+    if (FS_end <= FS_start) return sec_b;
     uint32_t sec_a = ((FS_end - 0x40200000UL) / SPI_FLASH_SEC_SIZE) - 1UL;
-    return (slot & 1U) ? sec_b : sec_a;
+    return ((slot & 1U) || sec_a == sec_b) ? sec_b : sec_a;
 }
 
 static bool nv_read_slot(uint8_t slot, esp_nv_rec_t *out) {

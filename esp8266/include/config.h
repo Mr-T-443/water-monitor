@@ -42,6 +42,9 @@
 #define WIFI_CONNECT_TIMEOUT_MS 15000UL     // Max wait per association attempt
 #define WIFI_RECONNECT_MIN_MS   1000UL      // Initial reconnect backoff
 #define WIFI_RECONNECT_MAX_MS   30000UL     // Capped reconnect backoff (30 s)
+#define WIFI_PING_INTERVAL_MS   12000UL     // Async ICMP ping cadence to Wi-Fi gateway
+#define WIFI_PING_TIMEOUT_MS    2000UL      // Async ICMP reply timeout
+#define WIFI_PING_ICMP_ID       0x574DU     // "WM" ICMP Echo ID for node_water_monitor
 
 /* ============================================================================
  * 2. SECURE OVER-THE-AIR (OTA) FIRMWARE UPDATE CONFIGURATION
@@ -168,7 +171,7 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 #define MQTT_WATLVL_OUTBOX_SLOTS 2U         // Isolated static slots for /watlvl JSONL frames
 #define MQTT_WATLVL_PAYLOAD_MAX  96U        // Max /watlvl JSONL line length (incl. seq + newline)
 #define MQTT_ESP_OUTBOX_SLOTS    2U         // Isolated static slots for ESP-07 JSONL telemetry
-#define MQTT_ESP_PAYLOAD_MAX     160U       // Max compact ESP-07 JSONL telemetry line length
+#define MQTT_ESP_PAYLOAD_MAX     224U       // Max ESP-07 JSONL telemetry line (incl. gw_ms + en_rtt)
 #define ESP_DRAM_TOTAL_BYTES     81920UL    // ESP8266 80 KB DRAM total
 
 #define PROBE_LEVEL_COUNT        5U         // P1..P5 tank probes
@@ -197,7 +200,8 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 #define ESPNOW_ENABLED           1
 #define ESPNOW_WIFI_CHANNEL      1U         // Shared fallback radio channel when Wi-Fi AP is down
 #define ESPNOW_LINK_STALE_MS     12000UL    // Mark ESP-NOW link down if no peer ACK for 12 s
-#define ESPNOW_HELLO_COOLDOWN_MS 3600000UL  // Rate limit auto-persisted peer MAC writes (1 h)
+#define ESPNOW_PING_INTERVAL_MS  8000UL     // Async ESP-NOW RTT ping cadence
+#define ESPNOW_PING_TIMEOUT_MS   2000UL     // Async ESP-NOW pong timeout
 #ifndef ESPNOW_PEER_MAC
 #define ESPNOW_PEER_MAC          { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
 #endif

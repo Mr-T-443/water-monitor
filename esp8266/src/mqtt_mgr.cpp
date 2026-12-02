@@ -737,22 +737,38 @@ static bool esp_telemetry_due(const mqtt_mgr_t *ctx, uint32_t now_ms) {
            elapsed_ms_safe(now_ms, ctx->last_status_ms) >= MQTT_STATUS_INTERVAL_MS;
 }
 
+static void fmt_opt_0p1ms(char *dst, size_t cap, bool valid, uint16_t tenths) {
+    if (valid) {
+        snprintf_P(dst, cap, PSTR("%u.%u"),
+                   static_cast<unsigned>(tenths / 10U),
+                   static_cast<unsigned>(tenths % 10U));
+    } else {
+        memcpy(dst, "null", 5U);
+    }
+}
+
 static const char kEspTelFmt[] PROGMEM =
     "{\"ep\":%lu,\"host\":\"%s.local\",\"ip\":\"%u.%u.%u.%u\",\"rssi\":%d,"
-    "\"up\":%lu,\"mem\":[%lu,%lu],\"el\":%u}\n";
+    "\"gw_ms\":%s,\"up\":%lu,\"mem\":[%lu,%lu],\"el\":%u,\"en_rtt\":%s}\n";
 
 static void mqtt_queue_esp_telemetry(mqtt_mgr_t *ctx, uint32_t now_ms,
+                                     const wifi_mgr_t *wifi,
                                      const espnow_tx_t *en) {
     if (!esp_telemetry_due(ctx, now_ms)) return;
 
     uint32_t epoch_s = 0U;
     uint32_t ep_val = wifi_mgr_get_epoch(&epoch_s) ? epoch_s : 0UL;
-    uint32_t up_s = (uint32_t)(ctx->uptime_ms / 1000ULL);
-    uint32_t free_ram = (uint32_t)ESP.getFreeHeap();
+    uint32_t up_s = static_cast<uint32_t>(ctx->uptime_ms / 1000ULL);
+    uint32_t free_ram = static_cast<uint32_t>(ESP.getFreeHeap());
     uint32_t used_ram = (ESP_DRAM_TOTAL_BYTES > free_ram)
         ? (ESP_DRAM_TOTAL_BYTES - free_ram) : 0UL;
     unsigned el = espnow_tx_link_up(en, now_ms) ? 1U : 0U;
     IPAddress ip = WiFi.localIP();
+
+    uint16_t gw_rtt = 0U, en_rtt = 0U;
+    char gw_s[10], en_rtt_s[10];
+    fmt_opt_0p1ms(gw_s, sizeof(gw_s), wifi_mgr_gw_rtt_0p1ms(wifi, &gw_rtt), gw_rtt);
+    fmt_opt_0p1ms(en_rtt_s, sizeof(en_rtt_s), espnow_tx_rtt_0p1ms(en, &en_rtt), en_rtt);
 
     char buf[MQTT_ESP_PAYLOAD_MAX];
     int n = snprintf_P(buf, sizeof(buf), kEspTelFmt,
@@ -760,12 +776,14 @@ static void mqtt_queue_esp_telemetry(mqtt_mgr_t *ctx, uint32_t now_ms,
                        DEVICE_HOSTNAME,
                        (unsigned)ip[0], (unsigned)ip[1], (unsigned)ip[2], (unsigned)ip[3],
                        (int)WiFi.RSSI(),
+                       gw_s,
                        (unsigned long)up_s,
                        (unsigned long)used_ram,
                        (unsigned long)free_ram,
-                       el);
-    if (n > 0 && (size_t)n < sizeof(buf) &&
-        mqtt_esp_outbox_push(&ctx->esp_outbox, buf, (uint16_t)n)) {
+                       el,
+                       en_rtt_s);
+    if (n > 0 && static_cast<size_t>(n) < sizeof(buf) &&
+        mqtt_esp_outbox_push(&ctx->esp_outbox, buf, static_cast<uint16_t>(n))) {
         ctx->status_sent_once = true;
         ctx->last_status_ms = now_ms;
     }
@@ -779,6 +797,7 @@ static bool publish_outbox_slot(mqtt_mgr_t *ctx, uint32_t now_ms,
     uint16_t pkt_id = g_mqtt.publish(topic, 0, retain,
                                      reinterpret_cast<const uint8_t *>(payload), len);
     if (pkt_id > 0U) {
+        ctx->last_pub_fail_ms = 0UL;
         (*published)++;
         return true;
     }
@@ -790,7 +809,7 @@ static bool publish_outbox_slot(mqtt_mgr_t *ctx, uint32_t now_ms,
     return false;
 }
 
-static bool try_publish_mac(mqtt_mgr_t *ctx, const espnow_tx_t *en) {
+static bool try_publish_mac(mqtt_mgr_t *ctx, uint32_t now_ms, const espnow_tx_t *en) {
     if (!ctx->mac_pub_pending || !en) return false;
     uint32_t ep = 0UL;
     (void)wifi_mgr_get_epoch(&ep);
@@ -800,8 +819,10 @@ static bool try_publish_mac(mqtt_mgr_t *ctx, const espnow_tx_t *en) {
     if (g_mqtt.publish(MQTT_TOPIC_MAC, 0, true,
                        reinterpret_cast<const uint8_t *>(buf), len) > 0U) {
         ctx->mac_pub_pending = false;
+        ctx->last_pub_fail_ms = 0UL;
         return true;
     }
+    ctx->last_pub_fail_ms = now_ms;
     return false;
 }
 
@@ -847,7 +868,7 @@ static void mqtt_drain_outboxes(mqtt_mgr_t *ctx, uint32_t now_ms, const espnow_t
         elapsed_ms_safe(now_ms, ctx->last_pub_fail_ms) < MQTT_PUBLISH_RETRY_MS) {
         return;
     }
-    if (try_publish_mac(ctx, en)) return;
+    if (try_publish_mac(ctx, now_ms, en)) return;
     for (uint8_t step = 0U; step < 3U; step++) {
         uint8_t idx = (uint8_t)((ctx->drain_rr + step) % 3U);
         if (drain_stream_by_idx(ctx, now_ms, idx)) {
@@ -876,7 +897,7 @@ static void poll_mqtt_connecting(mqtt_mgr_t *ctx, uint32_t now_ms) {
 }
 
 static void poll_mqtt_connected(mqtt_mgr_t *ctx, uint32_t now_ms, bool ota_busy,
-                                const espnow_tx_t *en) {
+                                const wifi_mgr_t *wifi, const espnow_tx_t *en) {
     if (!g_mqtt.connected()) {
         mqtt_handle_failover(ctx, now_ms);
         return;
@@ -884,13 +905,13 @@ static void poll_mqtt_connected(mqtt_mgr_t *ctx, uint32_t now_ms, bool ota_busy,
     if (!ctx->sub_cmd_ok) ctx->sub_cmd_ok = (g_mqtt.subscribe(MQTT_TOPIC_CMD, 0) > 0U);
     if (!ctx->sub_mac_ok) ctx->sub_mac_ok = (g_mqtt.subscribe(MQTT_TOPIC_PUMP_MAC, 0) > 0U);
     if (!ota_busy) {
-        mqtt_queue_esp_telemetry(ctx, now_ms, en);
+        mqtt_queue_esp_telemetry(ctx, now_ms, wifi, en);
         mqtt_drain_outboxes(ctx, now_ms, en);
     }
 }
 
 static void poll_mqtt_state(mqtt_mgr_t *ctx, uint32_t now_ms, bool ota_busy,
-                            const espnow_tx_t *en) {
+                            const wifi_mgr_t *wifi, const espnow_tx_t *en) {
     switch (ctx->state) {
         case MQTT_ST_IDLE:
             if (!ota_busy && g_mqtt.disconnected()) mqtt_start_broker_attempt(ctx, now_ms);
@@ -902,7 +923,7 @@ static void poll_mqtt_state(mqtt_mgr_t *ctx, uint32_t now_ms, bool ota_busy,
             poll_mqtt_connecting(ctx, now_ms);
             break;
         case MQTT_ST_CONNECTED:
-            poll_mqtt_connected(ctx, now_ms, ota_busy, en);
+            poll_mqtt_connected(ctx, now_ms, ota_busy, wifi, en);
             break;
         case MQTT_ST_BACKOFF:
         default:
@@ -914,7 +935,8 @@ static void poll_mqtt_state(mqtt_mgr_t *ctx, uint32_t now_ms, bool ota_busy,
 }
 
 void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, uint64_t uptime_ms,
-                   bool wifi_connected, bool ota_busy, const espnow_tx_t *en) {
+                   bool wifi_connected, bool ota_busy,
+                   const wifi_mgr_t *wifi, const espnow_tx_t *en) {
     (void)now_ms;
     if (!ctx) return;
     ctx->uptime_ms = uptime_ms;
@@ -931,7 +953,7 @@ void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, uint64_t uptime_ms,
     }
 
     g_mqtt.loop();
-    poll_mqtt_state(ctx, millis(), ota_busy, en);
+    poll_mqtt_state(ctx, millis(), ota_busy, wifi, en);
 }
 
 void mqtt_mgr_shutdown(mqtt_mgr_t *ctx) {

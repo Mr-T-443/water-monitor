@@ -650,6 +650,42 @@ static void test_phase1_and_phase3_audit_regressions(void) {
     const char *concat = "{\"ep\":1}{\"ep\":2}\n";
     feed_str(&leo, concat, 100UL);
     assert(leo.frames_ok == 0U && leo.frames_bad == 1U);
+
+    // Async Wi-Fi gateway ping & ESP-NOW WLVD diagnostic packet tests
+    assert(wifi_us_to_0p1ms(0UL) == 0U);
+    assert(wifi_us_to_0p1ms(1450UL) == 15U);
+    assert(wifi_us_to_0p1ms(99999999UL) == 60000U);
+    assert(espnow_us_to_0p1ms(2340UL) == 23U);
+
+    wifi_mgr_t wm{};
+    uint16_t rtt = 0U;
+    assert(!wifi_mgr_gw_rtt_0p1ms(&wm, &rtt));
+    wm.gw_ping_ok = true;
+    wm.gw_rtt_0p1ms = 18U;
+    assert(wifi_mgr_gw_rtt_0p1ms(&wm, &rtt) && rtt == 18U);
+
+    espnow_tx_t tx{};
+    assert(!espnow_tx_rtt_0p1ms(&tx, &rtt));
+    tx.rtt_valid = true;
+    tx.rtt_0p1ms = 26U;
+    assert(espnow_tx_rtt_0p1ms(&tx, &rtt) && rtt == 26U);
+
+    espnow_diag_pkt_t diag{}, diag_out{};
+    espnow_pack_diag(&diag, ESPNOW_DIAG_PING, ESPNOW_ROLE_MON_ID, 77UL, 24U);
+    assert(sizeof(diag) == 16U);
+    assert(espnow_unpack_diag(reinterpret_cast<const uint8_t *>(&diag), sizeof(diag), &diag_out));
+    assert(diag_out.kind == ESPNOW_DIAG_PING && diag_out.node_role == ESPNOW_ROLE_MON_ID &&
+           diag_out.token == 77UL && diag_out.peer_rtt_0p1ms == 24U);
+
+    uint8_t diag_raw[sizeof(diag)];
+    memcpy(diag_raw, &diag, sizeof(diag));
+    diag_raw[10] ^= 0x01U;
+    assert(!espnow_unpack_diag(diag_raw, sizeof(diag_raw), &diag_out));
+
+    const char *diag_esp_sample =
+        "{\"ep\":1796200000,\"host\":\"node_water_monitor.local\",\"ip\":\"192.168.1.14\",\"rssi\":-62,"
+        "\"gw_ms\":1.4,\"up\":1507,\"mem\":[39120,42800],\"el\":1,\"en_rtt\":2.6}\n";
+    assert(strlen(diag_esp_sample) < MQTT_ESP_PAYLOAD_MAX);
 }
 
 int main(void) {
