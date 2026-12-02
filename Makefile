@@ -15,16 +15,10 @@ LEO_TARGET    := sht40_node
 ESP_PORT      ?= /dev/ttyUSB0
 ESP_ENV       ?= esp07
 ESP_OTA_ENV   ?= esp07_ota
-SECRETS_FILE  := $(firstword $(wildcard $(ESP_DIR)/include/secrets.h) $(ESP_DIR)/include/config.h)
-OTA_HOST      ?= $(shell awk -F'"' '/#define[[:space:]]+DEVICE_HOSTNAME/{print $$2".local"; exit}' $(ESP_DIR)/include/config.h)
-OTA_PASS      ?= $(shell awk -F'"' '/#define[[:space:]]+OTA_PASSWORD/{print $$2; exit}' $(SECRETS_FILE))
 
 PUMP_PORT     ?= /dev/ttyUSB1
 PUMP_ENV      ?= esp12f
 PUMP_OTA_ENV  ?= esp12f_ota
-PUMP_SECRETS  := $(firstword $(wildcard $(PUMP_DIR)/include/secrets.h) $(PUMP_DIR)/include/config.h)
-PUMP_OTA_HOST ?= $(shell awk -F'"' '/#define[[:space:]]+DEVICE_HOSTNAME/{print $$2".local"; exit}' $(PUMP_DIR)/include/config.h)
-PUMP_OTA_PASS ?= $(shell awk -F'"' '/#define[[:space:]]+OTA_PASSWORD/{print $$2; exit}' $(PUMP_SECRETS))
 
 LEO_SRCS      := $(addprefix $(LEO_DIR)/,main.c config.c sampler.c adc_hal.c twi.c sht40.c bmp280.c ina3221.c ds18b20.c probe.c rain.c ultrasonic.c uart.c led.c)
 LEO_HDRS      := $(addprefix $(LEO_DIR)/,main.h config.h sampler.h adc_hal.h twi.h sht40.h bmp280.h ina3221.h ds18b20.h probe.h rain.h ultrasonic.h uart.h led.h)
@@ -64,7 +58,7 @@ AVR_CC        := $(call cc_wrap,$(CC))
 NATIVE_CC     := $(call cc_wrap,$(HOST_CC))
 NATIVE_CXX    := $(call cc_wrap,$(HOST_CXX))
 
-LEO_ROM_WATER  := $(shell python3 -c 'import os; f=".env"; v=[l.split("=",1)[1].strip() for l in open(f) if l.startswith("DS18B20_ROM_WATER=")] if os.path.exists(f) else []; print("-DDS18B20_ROM_WATER=\"{"+v[0]+"}\"") if v else None')
+LEO_ROM_WATER  := $(shell python3 -c 'import os, re, sys; sys.path.insert(0,"scripts"); import load_env; m=load_env.load_dotenv_map(".env"); v=m.get("DS18B20_ROM_WATER",""); pat=re.compile(r"^0x[0-9A-Fa-f]{2}(,0x[0-9A-Fa-f]{2}){7}$$"); (sys.stderr.write("Invalid DS18B20_ROM_WATER\n") or sys.exit(1)) if v and not pat.match(v) else print("-DDS18B20_ROM_WATER=\"{"+v+"}\"") if v else None')
 CFLAGS_LEO     := -mmcu=$(MCU) -DF_CPU=$(F_CPU) -std=c99 -Wall -Wextra -Werror -I$(LEO_DIR) \
                   -mcall-prologues -ffunction-sections -fdata-sections -funsigned-char \
                   -funsigned-bitfields -fpack-struct -fshort-enums $(LEO_ROM_WATER)
@@ -150,13 +144,23 @@ $(LEO_DBG_OBJ_DIR)/%.o: $(LEO_DIR)/%.c $(LEO_DBG_FLAGS)
 	@mkdir -p $(dir $@)
 	$(AVR_CC) $(CFLAGS_LEO) $(CFLAGS_LEO_DBG) $(DEPFLAGS) -c $< -o $@
 
+ESP07_MAX_BYTES := 480000
+
+define check_esp07_size
+	@sz=$$(wc -c < "$(1)"); if [ "$$sz" -gt $(ESP07_MAX_BYTES) ]; then \
+		printf "ERROR: %s (%s B) exceeds ESP-07 OTA limit (%s B)\n" "$(1)" "$$sz" "$(ESP07_MAX_BYTES)" >&2; exit 1; \
+	fi; printf "ESP-07 binary size: %s / %s bytes OK\n" "$$sz" "$(ESP07_MAX_BYTES)"
+endef
+
 build-esp8266: | $(ESP_BUILD)
 	$(PIO_RUN) -d $(ESP_DIR) -e $(ESP_ENV)
+	$(if $(filter esp07,$(ESP_ENV)),$(call check_esp07_size,$(ESP_DIR)/.pio/build/$(ESP_ENV)/firmware.bin))
 	cmp -s $(ESP_DIR)/.pio/build/$(ESP_ENV)/firmware.bin $(ESP_BUILD)/firmware.bin || \
 		cp $(ESP_DIR)/.pio/build/$(ESP_ENV)/firmware.bin $(ESP_BUILD)/firmware.bin
 
 build-esp07: | $(ESP_BUILD)
 	$(PIO_RUN) -d $(ESP_DIR) -e esp07
+	$(call check_esp07_size,$(ESP_DIR)/.pio/build/esp07/firmware.bin)
 	cmp -s $(ESP_DIR)/.pio/build/esp07/firmware.bin $(ESP_BUILD)/firmware_esp07.bin || \
 		cp $(ESP_DIR)/.pio/build/esp07/firmware.bin $(ESP_BUILD)/firmware_esp07.bin
 
@@ -242,25 +246,25 @@ upload-esp8266-usb:
 	$(PIO_RUN) -d $(ESP_DIR) -e $(ESP_ENV) -t upload --upload-port $(ESP_PORT)
 
 upload-esp8266-ota:
-	OTA_HOST="$(OTA_HOST)" OTA_PASS="$(OTA_PASS)" $(PIO_RUN) -d $(ESP_DIR) -e $(ESP_OTA_ENV) -t upload
+	$(if $(OTA_HOST),OTA_HOST="$(OTA_HOST)") $(if $(OTA_PASS),OTA_PASS="$(OTA_PASS)") $(PIO_RUN) -d $(ESP_DIR) -e $(ESP_OTA_ENV) -t upload
 
 upload-esp07-usb:
 	$(PIO_RUN) -d $(ESP_DIR) -e esp07 -t upload --upload-port $(ESP_PORT)
 
 upload-esp07-ota:
-	OTA_HOST="$(OTA_HOST)" OTA_PASS="$(OTA_PASS)" $(PIO_RUN) -d $(ESP_DIR) -e esp07_ota -t upload
+	$(if $(OTA_HOST),OTA_HOST="$(OTA_HOST)") $(if $(OTA_PASS),OTA_PASS="$(OTA_PASS)") $(PIO_RUN) -d $(ESP_DIR) -e esp07_ota -t upload
 
 upload-nodemcuv2-usb:
 	$(PIO_RUN) -d $(ESP_DIR) -e nodemcuv2 -t upload --upload-port $(ESP_PORT)
 
 upload-nodemcuv2-ota:
-	OTA_HOST="$(OTA_HOST)" OTA_PASS="$(OTA_PASS)" $(PIO_RUN) -d $(ESP_DIR) -e nodemcuv2_ota -t upload
+	$(if $(OTA_HOST),OTA_HOST="$(OTA_HOST)") $(if $(OTA_PASS),OTA_PASS="$(OTA_PASS)") $(PIO_RUN) -d $(ESP_DIR) -e nodemcuv2_ota -t upload
 
 upload-pump-usb:
 	$(PIO_RUN) -d $(PUMP_DIR) -e $(PUMP_ENV) -t upload --upload-port $(PUMP_PORT)
 
 upload-pump-ota:
-	OTA_HOST="$(PUMP_OTA_HOST)" OTA_PASS="$(PUMP_OTA_PASS)" $(PIO_RUN) -d $(PUMP_DIR) -e $(PUMP_OTA_ENV) -t upload
+	$(if $(OTA_HOST),OTA_HOST="$(OTA_HOST)") $(if $(OTA_PASS),OTA_PASS="$(OTA_PASS)") $(PIO_RUN) -d $(PUMP_DIR) -e $(PUMP_OTA_ENV) -t upload
 
 monesp:
 	python3 scripts/monesp.py $(if $(MQTT_TOPIC),-t "$(MQTT_TOPIC)") $(if $(MQTT_BROKER),-b "$(MQTT_BROKER)")
@@ -269,6 +273,7 @@ test: $(LEO_BUILD)/test_firmware $(ESP_BUILD)/test_esp8266 $(PUMP_BUILD)/test_pu
 	$(LEO_BUILD)/test_firmware
 	$(ESP_BUILD)/test_esp8266
 	$(PUMP_BUILD)/test_pump_controller
+	python3 scripts/test_load_env.py
 
 $(LEO_BUILD)/test_firmware: $(LEO_TEST_OBJS) $(LEO_TEST_FLAGS) | $(LEO_BUILD)
 	$(NATIVE_CC) $(CFLAGS_HOST_C) $(LEO_TEST_OBJS) -lm -o $@
@@ -322,8 +327,7 @@ install: upload-leonardo upload-esp8266-usb
 uninstall: clean
 
 kill:
-	-pkill -f "$(AVRDUDE)" || true
-	-pkill -f "$(PIO)" || true
+	-pkill -f "(avrdude|platformio)" || true
 
 clean:
 	rm -rf $(BUILD) $(ESP_DIR)/.pio/build $(ESP_DIR)/.pio/build_cache $(PUMP_DIR)/.pio/build $(PUMP_DIR)/.pio/build_cache
@@ -342,9 +346,9 @@ help:
 	@printf "  make build-pump          Build ESP-12F pump controller (build/node_pump_controller/firmware.bin)\n"
 	@printf "  make upload-leonardo     Flash Leonardo via USB (PORT=$(PORT))\n"
 	@printf "  make upload-esp8266-usb  Flash ESP-07 via USB-UART (ESP_PORT=$(ESP_PORT))\n"
-	@printf "  make upload-esp8266-ota  Flash ESP-07 via OTA (OTA_HOST=$(OTA_HOST))\n"
+	@printf "  make upload-esp8266-ota  Flash ESP-07 via OTA (uses .env)\n"
 	@printf "  make upload-pump-usb     Flash ESP-12F pump controller via USB (PUMP_PORT=$(PUMP_PORT))\n"
-	@printf "  make upload-pump-ota     Flash ESP-12F pump controller via OTA (PUMP_OTA_HOST=$(PUMP_OTA_HOST))\n"
+	@printf "  make upload-pump-ota     Flash ESP-12F pump controller via OTA (uses .env)\n"
 	@printf "  make build-ds18b20-scanner  Build avr-gcc Leonardo DS18B20 USB hot-swap ROM scanner\n"
 	@printf "  make upload-ds18b20-scanner Flash DS18B20 USB ROM scanner to Leonardo (PORT=$(PORT))\n"
 	@printf "  make monleo              Monitor Leonardo USB CDC serial output (PORT=$(PORT))\n"

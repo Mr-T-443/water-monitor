@@ -1,8 +1,6 @@
-Import("env")
 import os
 import re
 
-ROOT_ENV = os.path.abspath(os.path.join(env["PROJECT_DIR"], "..", ".env"))
 STR_KEYS = (
     "WIFI_SSID",
     "WIFI_PASSWORD",
@@ -17,52 +15,112 @@ STR_KEYS = (
 INT_KEYS = ("OTA_PORT", "MQTT_PORT")
 MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 
-if os.path.isfile(ROOT_ENV):
-    with open(ROOT_ENV, "r", encoding="utf-8") as f:
+
+def strip_env_value(raw_val):
+    s = raw_val.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+        return s[1:-1]
+    hash_pos = s.find(" #")
+    if hash_pos >= 0:
+        s = s[:hash_pos].rstrip()
+    return s
+
+
+def load_dotenv_map(env_path):
+    vals = {}
+    if not os.path.isfile(env_path):
+        return vals
+    with open(env_path, "r", encoding="utf-8") as f:
         for raw in f:
             line = raw.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
             k, v = line.split("=", 1)
-            k = k.strip()
-            v = v.strip().strip('"').strip("'")
-            os.environ.setdefault(k, v)
+            vals[k.strip()] = strip_env_value(v)
+    return vals
 
 
-def get_req(key):
-    val = os.environ.get(key)
-    if val is None or val == "":
-        raise RuntimeError(f"Missing required setting '{key}' in {ROOT_ENV} or environment")
-    return val
+def resolve_setting(key, dotenv_vals, env_map=os.environ, warn_fn=print):
+    file_val = dotenv_vals.get(key)
+    amb_val = env_map.get(key)
+    if amb_val is not None and amb_val != "":
+        if file_val is not None and amb_val != file_val:
+            warn_fn(f"[load_env] Note: environment variable '{key}' overrides .env")
+        return amb_val
+    return file_val
 
 
-def parse_opt_mac(key):
-    val = os.environ.get(key, "").strip()
-    if not val:
+def escape_c_str_for_scons(val):
+    return (
+        val.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "$$")
+    )
+
+
+def parse_opt_mac(key, dotenv_vals, env_map=os.environ):
+    val = resolve_setting(key, dotenv_vals, env_map)
+    if not val or not val.strip():
         return None
-    if MAC_RE.match(val):
-        parts = re.split(r"[:-]", val)
-        return "{" + ",".join(f"0x{p.upper()}" for p in parts) + "}"
-    raise RuntimeError(f"Invalid MAC format for '{key}' in {ROOT_ENV}: '{val}'")
+    s = val.strip()
+    if not MAC_RE.match(s):
+        raise RuntimeError(f"Invalid MAC format for '{key}': '{s}'")
+    octets = [int(p, 16) for p in re.split(r"[:-]", s)]
+    if all(b == 0 for b in octets) or all(b == 0xFF for b in octets) or (octets[0] & 0x01):
+        raise RuntimeError(f"Invalid non-unicast MAC for '{key}': '{s}'")
+    return "{" + ",".join(f"0x{b:02X}" for b in octets) + "}"
 
 
-defines = []
-for k in STR_KEYS:
-    escaped = get_req(k).replace("\\", "\\\\").replace('"', '\\"')
-    defines.append((k, f'\\"{escaped}\\"'))
+def build_cppdefines(proj_dir, dotenv_vals, env_map=os.environ):
+    def req(key):
+        val = resolve_setting(key, dotenv_vals, env_map)
+        if val is None or val == "":
+            raise RuntimeError(f"Missing required setting '{key}' in .env or environment")
+        return val
 
-for k in INT_KEYS:
-    defines.append((k, f"{int(get_req(k))}U"))
+    defines = []
+    for k in STR_KEYS:
+        defines.append((k, f'\\"{escape_c_str_for_scons(req(k))}\\"'))
+    for k in INT_KEYS:
+        defines.append((k, f"{int(req(k))}U"))
 
-proj_name = os.path.basename(os.path.abspath(env["PROJECT_DIR"]))
-is_pump = proj_name == "node_pump_controller"
-host_key = "PUMP_HOSTNAME" if is_pump else "ESP8266_HOSTNAME"
-host_escaped = get_req(host_key).replace("\\", "\\\\").replace('"', '\\"')
-defines.append(("DEVICE_HOSTNAME", f'\\"{host_escaped}\\"'))
+    proj_name = os.path.basename(os.path.abspath(proj_dir))
+    is_pump = proj_name == "node_pump_controller"
+    host_key = "PUMP_HOSTNAME" if is_pump else "ESP8266_HOSTNAME"
+    hostname = req(host_key)
+    defines.append(("DEVICE_HOSTNAME", f'\\"{escape_c_str_for_scons(hostname)}\\"'))
 
-peer_mac_key = "ESPNOW_WATER_MON_MAC" if is_pump else "ESPNOW_PUMP_CTRL_MAC"
-peer_mac_init = parse_opt_mac(peer_mac_key)
-if peer_mac_init:
-    defines.append(("ESPNOW_PEER_MAC", peer_mac_init))
+    peer_key = "ESPNOW_WATER_MON_MAC" if is_pump else "ESPNOW_PUMP_CTRL_MAC"
+    peer_init = parse_opt_mac(peer_key, dotenv_vals, env_map)
+    if peer_init:
+        defines.append(("ESPNOW_PEER_MAC", peer_init))
 
-env.Append(CPPDEFINES=defines)
+    ota_cfg = {
+        "host": resolve_setting("OTA_HOST", dotenv_vals, env_map) or f"{hostname}.local",
+        "port": str(int(resolve_setting("OTA_PORT", dotenv_vals, env_map) or "8266")),
+        "pass": resolve_setting("OTA_PASS", dotenv_vals, env_map) or req("OTA_PASSWORD"),
+    }
+    return defines, ota_cfg
+
+
+def _apply_to_scons():
+    Import("env")
+    proj_dir = env["PROJECT_DIR"]
+    root_env = os.path.abspath(os.path.join(proj_dir, "..", ".env"))
+    dotenv_vals = load_dotenv_map(root_env)
+    defines, ota_cfg = build_cppdefines(proj_dir, dotenv_vals)
+    env.Append(CPPDEFINES=defines)
+
+    pio_env = env.get("PIOENV", "")
+    if pio_env.endswith("_ota"):
+        env.Replace(
+            UPLOAD_PORT=ota_cfg["host"],
+            UPLOAD_FLAGS=[
+                f"--port={ota_cfg['port']}",
+                "--auth=" + ota_cfg["pass"].replace("$", "$$"),
+            ],
+        )
+
+
+if "Import" in globals():
+    _apply_to_scons()

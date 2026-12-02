@@ -32,3 +32,6 @@
 
 !scripts/
 !scripts/*.py
+
+esp8266/include/secrets.h
+node_pump_controller/include/secrets.h
