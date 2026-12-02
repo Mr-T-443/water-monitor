@@ -4,6 +4,7 @@
 
 #ifdef __AVR__
 #include <avr/io.h>
+#include <util/delay.h>
 
 static void rain_hw_init(void) {
     // D12 / A11 (PD6 / ADC9): Analog input (AO), digital input buffer disabled
@@ -13,12 +14,28 @@ static void rain_hw_init(void) {
 }
 
 static bool rain_hw_read(uint16_t *adc_out) {
+    // Select ADC9 once, settle S/H cap across 11 kOhm source Z, discard first read
+    adc_hal_select_avcc(1U, RAIN_AO_MUX);
+    _delay_us(RAIN_SETTLE_US);
+
+    uint16_t dummy = 0U;
+    if (!adc_hal_convert_avcc(&dummy)) {
+        adc_hal_select_avcc(0U, 0U);
+        return false;
+    }
+
     uint16_t samples[RAIN_BURST_SAMPLES];
+    bool ok = true;
     for (uint8_t i = 0U; i < RAIN_BURST_SAMPLES; i++) {
         uint16_t raw = 0U;
-        if (!adc_hal_read_avcc(1U, RAIN_AO_MUX, &raw) || raw > 1023U) return false;
+        if (!adc_hal_convert_avcc(&raw) || raw > 1023U) {
+            ok = false;
+            break;
+        }
         samples[i] = raw;
     }
+    adc_hal_select_avcc(0U, 0U);
+    if (!ok) return false;
     *adc_out = midmean_u16(samples, RAIN_BURST_SAMPLES);
     return true;
 }

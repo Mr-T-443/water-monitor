@@ -77,6 +77,7 @@
 #define RAIN_AO_MUX             0x01U       // ADC9 with MUX5=1 (ADMUX MUX4:0 = 00001)
 #define RAIN_SAMPLE_MS          500UL       // 2 Hz ADC burst sampling (8 bursts * 4 ADC = 32 reads / 4 s)
 #define RAIN_BURST_SAMPLES      4U          // 4 rapid ADC9 reads per poll reduced via midmean
+#define RAIN_SETTLE_US          20U         // S/H settle after MUX5 switch (10k pull-up + 1k Rprot)
 #define RAIN_WIN_CAP            8U          // 8 burst samples per 4 s reporting window
 #define RAIN_MIN_VALID          5U          // Minimum valid bursts per 4 s window
 #define RAIN_MAX_JUMP_ADC       400U        // Max ADC jump per 500 ms step before spike reject
