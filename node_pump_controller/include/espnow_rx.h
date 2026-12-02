@@ -37,16 +37,19 @@ typedef struct {
     bool                configured;
     bool                ready;
     bool                peer_added;
-    bool                hello_acked;
+    bool                boot_win_done;
+    volatile bool       hello_acked;
     volatile bool       rx_pending;
     watlvl_espnow_pkt_t rx_mailbox;
     uint32_t            boot_ms;
     uint32_t            last_hello_ms;
-    uint32_t            hello_tx_ok;
-    uint32_t            rx_bad;
+    volatile uint32_t   hello_tx_ok;
+    volatile uint32_t   rx_bad;
 } espnow_rx_t;
 
 bool        espnow_mac_is_configured(const uint8_t mac[6]);
+bool        espnow_mac_is_valid_unicast(const uint8_t mac[6]);
+bool        espnow_parse_mac_str(const char *s, uint8_t mac_out[6]);
 uint16_t    espnow_crc16(const uint8_t *data, size_t len);
 void        espnow_pack_watlvl(watlvl_espnow_pkt_t *pkt, uint32_t seq,
                                uint32_t epoch_s, uint8_t level, bool mqtt_ok);
@@ -61,7 +64,9 @@ bool        espnow_rx_consume(espnow_rx_t *ctx, watlvl_espnow_pkt_t *out);
 
 #ifndef UNIT_TEST_HOST
 void espnow_rx_init(espnow_rx_t *ctx, uint32_t now_ms, const uint8_t *persisted_peer);
-void espnow_rx_poll(espnow_rx_t *ctx, uint32_t now_ms, bool wifi_connected, bool ota_busy);
+bool espnow_rx_set_peer_mac(espnow_rx_t *ctx, const uint8_t mac[6]);
+void espnow_rx_poll(espnow_rx_t *ctx, uint32_t now_ms, bool wifi_connected,
+                    bool wifi_scanning, bool ota_busy);
 #endif
 
 #endif /* ESPNOW_RX_H */

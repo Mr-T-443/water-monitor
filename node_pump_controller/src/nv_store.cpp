@@ -4,28 +4,28 @@
 
 #ifndef UNIT_TEST_HOST
 #include <Arduino.h>
-#include <EEPROM.h>
+#include <flash_hal.h>
 #endif
 
-#define PUMP_NV_MAGIC    0x50434E31UL    // "PCN1"
-#define PUMP_NV_EE_BYTES 64U
+#define PUMP_NV_MAGIC    0x50434E32UL    // "PCN2" (packed dual-sector A/B flash store)
 
-typedef struct {
+typedef struct __attribute__((packed)) {
     uint32_t        magic;
     uint32_t        seq;
     pump_nv_state_t state;
+    uint8_t         reserved;
     uint16_t        crc16;
 } pump_nv_rec_t;
 
-static_assert(sizeof(pump_nv_rec_t) <= PUMP_NV_EE_BYTES, "pump_nv_rec_t exceeds EEPROM sector");
+static_assert(sizeof(pump_nv_rec_t) == 32U, "pump_nv_rec_t must be 32 bytes (4-byte aligned)");
 
 static uint16_t nv_crc16(const uint8_t *data, size_t len) {
     uint16_t crc = 0xFFFFU;
     for (size_t i = 0U; i < len; i++) {
-        crc ^= (uint16_t)data[i] << 8;
+        crc ^= static_cast<uint16_t>(data[i]) << 8;
         for (uint8_t b = 0U; b < 8U; b++) {
-            crc = (crc & 0x8000U) ? (uint16_t)((crc << 1) ^ 0x1021U)
-                                  : (uint16_t)(crc << 1);
+            crc = (crc & 0x8000U) ? static_cast<uint16_t>((crc << 1) ^ 0x1021U)
+                                  : static_cast<uint16_t>(crc << 1);
         }
     }
     return crc;
@@ -37,47 +37,61 @@ static uint16_t calc_rec_crc(const pump_nv_rec_t *rec) {
 }
 
 #ifdef UNIT_TEST_HOST
-static pump_nv_rec_t g_sim_ee;
+static pump_nv_rec_t g_sim_slots[2];
 static uint32_t      g_sim_writes = 0UL;
+static uint8_t       g_sim_last_slot = 0U;
 
 void nv_store_test_reset(void) {
-    memset(&g_sim_ee, 0xFF, sizeof(g_sim_ee));
+    memset(g_sim_slots, 0xFF, sizeof(g_sim_slots));
     g_sim_writes = 0UL;
+    g_sim_last_slot = 0U;
+}
+
+void nv_store_test_corrupt_slot(uint8_t slot) {
+    g_sim_slots[slot & 1U].magic = 0xBAD0BAD0UL;
+    g_sim_slots[slot & 1U].crc16 = 0U;
 }
 
 void nv_store_test_corrupt(void) {
-    g_sim_ee.crc16 ^= 0xA5A5U;
+    nv_store_test_corrupt_slot(g_sim_last_slot);
 }
 
 uint32_t nv_store_test_flash_writes(void) {
     return g_sim_writes;
 }
 
-static void ee_read_rec(pump_nv_rec_t *out) { *out = g_sim_ee; }
-static bool ee_write_rec(const pump_nv_rec_t *in) {
-    g_sim_ee = *in;
+static bool ee_read_slot(uint8_t slot, pump_nv_rec_t *out) {
+    *out = g_sim_slots[slot & 1U];
+    return true;
+}
+
+static bool ee_write_slot(uint8_t slot, const pump_nv_rec_t *in) {
+    g_sim_slots[slot & 1U] = *in;
+    g_sim_last_slot = (slot & 1U);
     g_sim_writes++;
     return true;
 }
 #else
-static bool g_ee_open = false;
-
-static void ee_ensure(void) {
-    if (!g_ee_open) {
-        EEPROM.begin(PUMP_NV_EE_BYTES);
-        g_ee_open = true;
-    }
+static uint32_t nv_slot_sector(uint8_t slot) {
+    uint32_t sec_b = (EEPROM_start - 0x40200000UL) / SPI_FLASH_SEC_SIZE;
+    uint32_t sec_a = ((FS_end - 0x40200000UL) / SPI_FLASH_SEC_SIZE) - 1UL;
+    return (slot & 1U) ? sec_b : sec_a;
 }
 
-static void ee_read_rec(pump_nv_rec_t *out) {
-    ee_ensure();
-    EEPROM.get(0, *out);
+static bool ee_read_slot(uint8_t slot, pump_nv_rec_t *out) {
+    uint32_t aligned[sizeof(pump_nv_rec_t) / 4U];
+    uint32_t addr = nv_slot_sector(slot) * SPI_FLASH_SEC_SIZE;
+    if (!ESP.flashRead(addr, aligned, sizeof(aligned))) return false;
+    memcpy(out, aligned, sizeof(*out));
+    return true;
 }
 
-static bool ee_write_rec(const pump_nv_rec_t *in) {
-    ee_ensure();
-    EEPROM.put(0, *in);
-    return EEPROM.commit();
+static bool ee_write_slot(uint8_t slot, const pump_nv_rec_t *in) {
+    uint32_t sec = nv_slot_sector(slot);
+    uint32_t aligned[sizeof(pump_nv_rec_t) / 4U];
+    memcpy(aligned, in, sizeof(*in));
+    if (!ESP.flashEraseSector(sec)) return false;
+    return ESP.flashWrite(sec * SPI_FLASH_SEC_SIZE, aligned, sizeof(aligned));
 }
 #endif
 
@@ -99,6 +113,12 @@ static bool state_is_sane(const pump_nv_state_t *st) {
     return true;
 }
 
+static bool rec_is_valid(uint8_t slot, pump_nv_rec_t *out) {
+    if (!ee_read_slot(slot, out)) return false;
+    return out->magic == PUMP_NV_MAGIC && out->crc16 == calc_rec_crc(out) &&
+           state_is_sane(&out->state);
+}
+
 static void update_dirty_flag(nv_store_t *ctx) {
     ctx->dirty = (memcmp(&ctx->live, &ctx->committed, sizeof(ctx->live)) != 0);
 }
@@ -107,15 +127,19 @@ void nv_store_init(nv_store_t *ctx) {
     if (!ctx) return;
     memset(ctx, 0, sizeof(*ctx));
 
-    pump_nv_rec_t rec;
-    ee_read_rec(&rec);
-    if (rec.magic == PUMP_NV_MAGIC && rec.crc16 == calc_rec_crc(&rec) &&
-        state_is_sane(&rec.state)) {
-        ctx->live = rec.state;
-        ctx->committed = rec.state;
-        ctx->commit_count = rec.seq;
-        ctx->loaded_from_flash = true;
-    }
+    pump_nv_rec_t rec_a{}, rec_b{};
+    bool ok_a = rec_is_valid(0U, &rec_a);
+    bool ok_b = rec_is_valid(1U, &rec_b);
+    if (!ok_a && !ok_b) return;
+
+    bool pick_b = ok_b && (!ok_a || (int32_t)(rec_b.seq - rec_a.seq) > 0);
+    const pump_nv_rec_t &best = pick_b ? rec_b : rec_a;
+    ctx->active_slot = pick_b ? 1U : 0U;
+    ctx->live = best.state;
+    ctx->committed = best.state;
+    ctx->commit_count = best.seq;
+    ctx->has_committed = true;
+    ctx->loaded_from_flash = true;
 }
 
 bool nv_store_mark_sched_start(nv_store_t *ctx, uint32_t day_id) {
@@ -164,6 +188,7 @@ bool nv_store_commit(nv_store_t *ctx) {
     update_dirty_flag(ctx);
     if (!ctx->dirty) return true; // RAM mirror matches flash: zero wear
 
+    uint8_t next_slot = ctx->has_committed ? static_cast<uint8_t>(ctx->active_slot ^ 1U) : 0U;
     pump_nv_rec_t rec;
     memset(&rec, 0, sizeof(rec));
     rec.magic = PUMP_NV_MAGIC;
@@ -171,8 +196,10 @@ bool nv_store_commit(nv_store_t *ctx) {
     rec.state = ctx->live;
     rec.crc16 = calc_rec_crc(&rec);
 
-    if (!ee_write_rec(&rec)) return false;
+    if (!ee_write_slot(next_slot, &rec)) return false;
     ctx->committed = ctx->live;
+    ctx->active_slot = next_slot;
+    ctx->has_committed = true;
     ctx->commit_count = rec.seq;
     ctx->dirty = false;
     return true;

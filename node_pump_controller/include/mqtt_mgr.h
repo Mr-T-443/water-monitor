@@ -17,10 +17,11 @@ typedef enum : uint8_t {
 } mqtt_state_t;
 
 typedef enum : uint8_t {
-    PUMP_CMD_NONE   = 0,
-    PUMP_CMD_REBOOT = 1,
-    PUMP_CMD_START  = 2,
-    PUMP_CMD_STOP   = 3
+    PUMP_CMD_NONE         = 0,
+    PUMP_CMD_REBOOT       = 1,
+    PUMP_CMD_START        = 2,
+    PUMP_CMD_STOP         = 3,
+    PUMP_CMD_FILL_HISTORY = 4
 } pump_cmd_t;
 
 typedef struct {
@@ -76,14 +77,20 @@ typedef struct {
     uint32_t          state_since_ms;
     uint32_t          backoff_ms;
     uint32_t          last_status_ms;
-    uint32_t          last_poll_ms;
+    uint32_t          last_pub_fail_ms;
     uint64_t          uptime_ms;
     uint32_t          connect_failures;
     uint32_t          resolved_ipv4;
     bool              dns_done;
     bool              dns_ok;
+    bool              sub_watlvl_ok;
+    bool              sub_cmd_ok;
+    bool              sub_mon_mac_ok;
     bool              status_sent_once;
     bool              mac_pub_pending;
+    bool              fill_hist_pub_pending;
+    bool              mon_mac_pending;
+    uint8_t           mon_mac[6];
     pump_cmd_t        pending_cmd;
     mqtt_tel_outbox_t tel_outbox;
     mqtt_evt_outbox_t evt_outbox;
@@ -97,6 +104,7 @@ pump_cmd_t  mqtt_parse_cmd_payload(const uint8_t *data, size_t len);
 bool        mqtt_parse_watlvl_payload(const uint8_t *data, size_t len,
                                       uint8_t *lvl_out, uint32_t *seq_out,
                                       uint32_t *ep_out);
+bool        mqtt_parse_mac_payload(const uint8_t *data, size_t len, uint8_t mac_out[6]);
 
 size_t      mqtt_format_telemetry_jsonl(char *buf, size_t cap,
                                         const mqtt_mgr_t *ctx,
@@ -109,6 +117,11 @@ size_t      mqtt_format_event_jsonl(char *buf, size_t cap,
 size_t      mqtt_format_mac_jsonl(char *buf, size_t cap,
                                   const uint8_t mac[6],
                                   uint32_t epoch_s);
+size_t      mqtt_format_fill_history_jsonl(char *buf, size_t cap,
+                                           const pump_ctrl_t *pump,
+                                           bool epoch_valid,
+                                           uint32_t epoch_s,
+                                           uint32_t now_ms);
 
 bool             mqtt_tel_outbox_push(mqtt_tel_outbox_t *box, const char *jsonl, uint16_t len);
 mqtt_tel_slot_t *mqtt_tel_outbox_peek(mqtt_tel_outbox_t *box);
@@ -122,13 +135,16 @@ void       mqtt_mgr_init(mqtt_mgr_t *ctx);
 bool       mqtt_mgr_enqueue_telemetry(mqtt_mgr_t *ctx, const char *jsonl, uint16_t len);
 bool       mqtt_mgr_enqueue_event(mqtt_mgr_t *ctx, const pump_ctrl_t *pump,
                                   pump_event_t evt, uint32_t epoch_s, uint32_t now_ms);
+void       mqtt_mgr_request_fill_history(mqtt_mgr_t *ctx);
 bool       mqtt_mgr_is_connected(const mqtt_mgr_t *ctx);
 pump_cmd_t mqtt_mgr_consume_cmd(mqtt_mgr_t *ctx);
+bool       mqtt_mgr_consume_monitor_mac(mqtt_mgr_t *ctx, uint8_t mac_out[6]);
 
 #ifndef UNIT_TEST_HOST
-void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, bool wifi_connected,
-                   bool ota_busy, pump_ctrl_t *pump, const input_mgr_t *input,
-                   const ina3221_mgr_t *ina, const espnow_rx_t *en);
+void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, uint64_t uptime_ms,
+                   bool wifi_connected, bool ota_busy, pump_ctrl_t *pump,
+                   const input_mgr_t *input, const ina3221_mgr_t *ina,
+                   const espnow_rx_t *en);
 void mqtt_mgr_shutdown(mqtt_mgr_t *ctx);
 #endif
 

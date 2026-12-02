@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(__has_include)
+#if !defined(UNIT_TEST_HOST) && defined(__has_include)
 #if __has_include("secrets.h")
 #include "secrets.h"
 #endif
@@ -138,10 +138,12 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 
 #define MONITOR_NODE_NAME        "node_water_monitor"
 #define MQTT_TOPIC_WATLVL        "water_monitor/" MONITOR_NODE_NAME "/watlvl"
+#define MQTT_TOPIC_MON_MAC       "water_monitor/" MONITOR_NODE_NAME "/mac"
 #define MQTT_BASE_TOPIC          "water_monitor/" DEVICE_HOSTNAME
 #define MQTT_TOPIC_TELEMETRY     MQTT_BASE_TOPIC "/telemetry"
 #define MQTT_TOPIC_EVENTS        MQTT_BASE_TOPIC "/events"
 #define MQTT_TOPIC_MAC           MQTT_BASE_TOPIC "/mac"
+#define MQTT_TOPIC_FILL_HISTORY  MQTT_BASE_TOPIC "/fill_history"
 #define MQTT_TOPIC_CMD           MQTT_BASE_TOPIC "/cmd"
 #define MQTT_LWT_PAYLOAD         "{}\n"
 
@@ -152,11 +154,13 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 #define MQTT_RECONNECT_MIN_MS    1000UL
 #define MQTT_RECONNECT_MAX_MS    30000UL
 #define MQTT_STATUS_INTERVAL_MS  4000UL      // Mandatory 4 s JSONL telemetry cadence
+#define MQTT_PUBLISH_RETRY_MS    50UL        // Backoff between retries on low mem / full queue
 #define MQTT_PUBLISH_MAX_RETRIES 3U
 #define MQTT_TEL_OUTBOX_SLOTS    2U
-#define MQTT_TEL_PAYLOAD_MAX     640U        // Telemetry + INA3221 + schedule + fault JSONL
+#define MQTT_TEL_PAYLOAD_MAX     704U        // Telemetry + INA3221 + schedule + fault JSONL
 #define MQTT_EVT_OUTBOX_SLOTS    4U
 #define MQTT_EVT_PAYLOAD_MAX     160U        // Event JSONL outbox
+#define MQTT_FILL_PAYLOAD_MAX    1280U       // Compact daily 0->5 fill history JSONL payload
 #define ESP_DRAM_TOTAL_BYTES     81920UL
 
 /* ============================================================================
@@ -209,10 +213,11 @@ static_assert(PUMP_SSR_PIN != 0U && PUMP_SSR_PIN != 1U &&
 #define PUMP_AUTO_START_LVL      0U          // Auto start when tank reaches level 0 (Empty)
 #define PUMP_AUTO_STOP_LVL       5U          // Auto & scheduled stop at level 5 (100% Full)
 #define PUMP_SCHED_MAX_START_LVL 4U          // 7 AM schedule starts if level <= 4
-#define PUMP_MIN_FILL_PCT        25U         // Must reach >= 25% (level >= 2) within 5 min
+#define PUMP_MIN_FILL_LVL_STEP   1U          // Universal: must rise >= +1 level within 5 min
 #define PUMP_FILL_CHECK_MS       300000UL    // 5-minute filling verification window
 #define PUMP_MAX_RUN_MS          1800000UL   // 30-minute maximum continuous runtime
 #define PUMP_FAULT_LOCKOUT_MS    10800000UL  // 3-hour fault persistence unless manually acked
+#define PUMP_FILL_LOG_CAP        16U         // Compact RAM daily 0->5 fill log capacity (12 AM reset)
 
 /* ============================================================================
  * 8. ADC MODE SWITCH & DIGITAL BUTTON FILTERING / HOLD TIMING
@@ -243,7 +248,7 @@ static_assert(PUMP_SSR_PIN != 0U && PUMP_SSR_PIN != 1U &&
 #define INA3221_ENABLED          1
 #define INA3221_I2C_HZ           100000UL    // 100 kHz Standard-Mode I2C
 #define INA3221_SHUNT_MOHM       100U        // 0.100 Ohm shunts (R100)
-#define INA3221_INVERT_SHUNT     0           // Set to 1 if board shunts are wired inverted
+#define INA3221_INVERT_SHUNT     1           // 1: negate shunt voltage (matches Leonardo INA3221 polarity)
 #define INA3221_SAMPLE_MS        500UL       // 2 Hz triggered bursts (8 samples / 4 s)
 #define INA3221_CONV_WAIT_MS     110UL       // Wait for AVG=4, 4.156 ms CT (~99.7 ms total)
 #define INA3221_MAX_ERRORS       4U          // Consecutive I2C failures before recovery
@@ -259,7 +264,12 @@ static_assert(PUMP_SSR_PIN != 0U && PUMP_SSR_PIN != 1U &&
 /* ============================================================================
  * 10. WATCHDOG & 7-DAY UPTIME RESTART
  * ========================================================================== */
-#define ESP_WDT_TIMEOUT_MS       4000U
+#define ESP_WDT_TIMEOUT_MS       4000U       // Core arg ignored on NonOS SDK (SW WDT ~3.2 s, HW ~8.2 s)
 #define ESP_REBOOT_UPTIME_S      604800UL    // 7 days monotonic uptime restart
+
+static inline uint32_t elapsed_ms_safe(uint32_t now_ms, uint32_t since_ms) {
+    int32_t diff = (int32_t)(now_ms - since_ms);
+    return (diff > 0) ? (uint32_t)diff : 0UL;
+}
 
 #endif /* PUMP_CTRL_CONFIG_H */

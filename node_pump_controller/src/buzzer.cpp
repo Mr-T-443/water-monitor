@@ -56,7 +56,7 @@ void buzzer_play(buzzer_t *ctx, buzzer_pat_t pat, uint32_t now_ms) {
 bool buzzer_step(buzzer_t *ctx, uint32_t now_ms, bool fault_active) {
     if (!ctx) return false;
     if (ctx->active_pat == BUZ_PAT_NONE && fault_active &&
-        (uint32_t)(now_ms - ctx->last_remind_ms) >= BUZZER_FAULT_REPEAT_MS) {
+        elapsed_ms_safe(now_ms, ctx->last_remind_ms) >= BUZZER_FAULT_REPEAT_MS) {
         buzzer_play(ctx, BUZ_PAT_FAULT_REMIND, now_ms);
     }
 
@@ -68,7 +68,7 @@ bool buzzer_step(buzzer_t *ctx, uint32_t now_ms, bool fault_active) {
         return false;
     }
 
-    if ((uint32_t)(now_ms - ctx->step_since_ms) >= seq[ctx->step_idx].dur_ms) {
+    if (elapsed_ms_safe(now_ms, ctx->step_since_ms) >= seq[ctx->step_idx].dur_ms) {
         ctx->step_idx++;
         ctx->step_since_ms = now_ms;
         if (ctx->step_idx >= len) {
@@ -91,6 +91,7 @@ static void write_buzzer_pin(bool on) {
     last_state = next;
 #if BUZZER_PASSIVE_PWM
     if (on) {
+        analogWriteRange(255U);
         analogWriteFreq(BUZZER_PWM_FREQ_HZ);
         analogWrite(BUZZER_PIN, 128);
     } else {

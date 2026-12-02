@@ -24,10 +24,13 @@ typedef struct {
 typedef struct {
     uint32_t  last_frame_ms;
     uint32_t  flash_until_ms;
+    bool      flash_active;
     led_rgb_t flash_color;
     uint16_t  disp_pct_x10;       // Smoothly slewed 0..1000 (0.0%..100.0%)
     bool      disp_primed;
+    bool      hw_primed;
     led_rgb_t pixels[WS2812B_LED_COUNT];
+    led_rgb_t last_pixels[WS2812B_LED_COUNT];
 } led_strip_t;
 
 led_rgb_t led_strip_level_color(uint16_t pct_x10);

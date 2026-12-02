@@ -27,14 +27,17 @@ static espnow_rx_t   g_espnow;
 static pump_ctrl_t   g_pump;
 static mqtt_mgr_t    g_mqtt_mgr;
 
-static uint64_t g_uptime_ms    = 0ULL;
-static uint32_t g_last_ms      = 0UL;
-static uint32_t g_last_ep_ms   = 0UL;
-static uint32_t g_cached_ep_s  = 0UL;
-static bool     g_cached_ep_ok = false;
+static uint64_t g_uptime_ms      = 0ULL;
+static uint32_t g_last_ms        = 0UL;
+static uint32_t g_last_ep_ms     = 0UL;
+static uint32_t g_cached_ep_s    = 0UL;
+static bool     g_cached_ep_ok   = false;
+static bool     g_ep_poll_primed = false;
 
 static bool should_auto_reboot(uint64_t uptime_ms, bool ota_busy, bool pump_on) {
     if (ota_busy || pump_on) return false;
+    if (input_mgr_hold_kind(&g_input) != HOLD_NONE) return false;
+    if (g_mqtt_mgr.evt_outbox.count > 0U || g_mqtt_mgr.fill_hist_pub_pending) return false;
     return (uptime_ms / 1000ULL) >= static_cast<uint64_t>(ESP_REBOOT_UPTIME_S);
 }
 
@@ -44,6 +47,27 @@ static void perform_safe_restart(void) {
     (void)nv_store_commit(&g_nv);
     mqtt_mgr_shutdown(&g_mqtt_mgr);
     ESP.restart();
+}
+
+static void on_ota_safety_stop(void *arg) {
+    (void)arg;
+    pump_ssr_hw_write(false);
+    uint32_t now_ms = millis();
+    uint32_t ep = g_cached_ep_ok ? g_cached_ep_s : 0UL;
+    (void)pump_ctrl_request_stop(&g_pump, &g_nv, now_ms, ep);
+    pump_ssr_hw_write(false);
+    (void)nv_store_commit(&g_nv);
+    buzzer_init(&g_buzzer, now_ms);
+    digitalWrite(BUZZER_PIN, LOW);
+}
+
+static void on_ota_progress_ui(void *arg) {
+    (void)arg;
+    uint32_t now_ms = millis();
+    led_view_t view{};
+    view.ota_busy = true;
+    led_strip_poll(&g_strip, &view, now_ms);
+    status_led_poll(&g_led, now_ms, true, true, false);
 }
 
 static void feedback_action(bool ok, led_rgb_t ok_color, uint32_t now_ms) {
@@ -57,11 +81,12 @@ static void feedback_action(bool ok, led_rgb_t ok_color, uint32_t now_ms) {
 }
 
 static void handle_local_inputs(uint32_t now_ms) {
+    uint32_t ep = g_cached_ep_ok ? g_cached_ep_s : 0UL;
     if (input_mgr_consume_hold_tick(&g_input)) {
         buzzer_play(&g_buzzer, BUZ_PAT_HOLD_TICK, now_ms);
     }
     if (input_mgr_consume_mode_changed(&g_input)) {
-        pump_ctrl_set_op_mode(&g_pump, &g_nv, g_input.mode, now_ms);
+        pump_ctrl_set_op_mode(&g_pump, &g_nv, g_input.mode, now_ms, ep);
         buzzer_play(&g_buzzer, BUZ_PAT_MODE_CHANGE, now_ms);
         led_rgb_t c = (g_input.mode == OP_MODE_MANUAL)
             ? led_rgb_t{ 255U, 150U, 0U } : led_rgb_t{ 0U, 180U, 255U };
@@ -70,11 +95,10 @@ static void handle_local_inputs(uint32_t now_ms) {
 
     input_btn_evt_t evt = input_mgr_consume_evt(&g_input);
     if (evt == INPUT_EVT_START) {
-        bool ok = pump_ctrl_request_start(&g_pump, &g_nv, false, now_ms);
+        bool ok = pump_ctrl_request_start(&g_pump, &g_nv, false, now_ms, ep);
         feedback_action(ok, { 0U, 255U, 60U }, now_ms);
     } else if (evt == INPUT_EVT_STOP) {
-        bool ok = pump_ctrl_request_stop(&g_pump, &g_nv, now_ms,
-                                         g_cached_ep_ok ? g_cached_ep_s : 0UL);
+        bool ok = pump_ctrl_request_stop(&g_pump, &g_nv, now_ms, ep);
         feedback_action(ok, { 255U, 160U, 0U }, now_ms);
     } else if (evt == INPUT_EVT_FAULT_ACK) {
         bool ok = pump_ctrl_ack_fault(&g_pump, &g_nv, now_ms);
@@ -87,12 +111,16 @@ static void handle_remote_cmd(pump_cmd_t cmd, uint32_t now_ms) {
         perform_safe_restart();
         return;
     }
+    if (cmd == PUMP_CMD_FILL_HISTORY) {
+        mqtt_mgr_request_fill_history(&g_mqtt_mgr);
+        return;
+    }
+    uint32_t ep = g_cached_ep_ok ? g_cached_ep_s : 0UL;
     if (cmd == PUMP_CMD_START) {
-        bool ok = pump_ctrl_request_start(&g_pump, &g_nv, true, now_ms);
+        bool ok = pump_ctrl_request_start(&g_pump, &g_nv, true, now_ms, ep);
         feedback_action(ok, { 0U, 255U, 60U }, now_ms);
     } else if (cmd == PUMP_CMD_STOP) {
-        bool ok = pump_ctrl_request_stop(&g_pump, &g_nv, now_ms,
-                                         g_cached_ep_ok ? g_cached_ep_s : 0UL);
+        bool ok = pump_ctrl_request_stop(&g_pump, &g_nv, now_ms, ep);
         feedback_action(ok, { 255U, 160U, 0U }, now_ms);
     }
 }
@@ -120,17 +148,18 @@ void setup(void) {
 
     buzzer_hw_init(&g_buzzer, now_ms);
     nv_store_init(&g_nv);
-    input_mgr_hw_init(&g_input, now_ms); // Sample ADC mode before Wi-Fi RF starts
+    input_mgr_hw_init(&g_input, now_ms); // Median-seeded ADC mode before Wi-Fi RF starts
     pump_ctrl_init(&g_pump, &g_nv, g_input.mode, now_ms);
 
     led_strip_hw_init(&g_strip, now_ms);
     ina3221_hw_init(&g_ina, now_ms);
     status_led_init(&g_led);
 
-    wifi_mgr_init(&g_wifi, now_ms);
     espnow_rx_init(&g_espnow, now_ms,
                    g_nv.live.has_peer_mac ? g_nv.live.monitor_mac : nullptr);
+    wifi_mgr_init(&g_wifi, now_ms);
     ota_mgr_init(&g_ota);
+    ota_mgr_set_hooks(&g_ota, on_ota_safety_stop, on_ota_progress_ui, nullptr);
     mqtt_mgr_init(&g_mqtt_mgr);
 
     ESP.wdtEnable(ESP_WDT_TIMEOUT_MS);
@@ -140,34 +169,42 @@ void loop(void) {
     ESP.wdtFeed();
 
     uint32_t now_ms = millis();
-    g_uptime_ms += (uint32_t)(now_ms - g_last_ms);
+    g_uptime_ms += static_cast<uint32_t>(now_ms - g_last_ms);
     g_last_ms = now_ms;
 
     // 1. Local hardware inputs & independent INA3221 power monitor
     input_mgr_poll(&g_input, now_ms);
     handle_local_inputs(now_ms);
     ina3221_mgr_poll(&g_ina, now_ms);
+    now_ms = millis();
 
     // 2. Connectivity layers (independent: failure never stalls local control)
     wifi_mgr_poll(&g_wifi, now_ms);
     bool wifi_ok = wifi_mgr_is_connected(&g_wifi);
     ota_mgr_poll(&g_ota, wifi_ok);
     bool ota_busy = ota_mgr_is_busy(&g_ota);
-    espnow_rx_poll(&g_espnow, now_ms, wifi_ok, ota_busy);
+    espnow_rx_poll(&g_espnow, now_ms, wifi_ok, wifi_mgr_is_connecting(&g_wifi), ota_busy);
 
-    if (!g_cached_ep_ok || (uint32_t)(now_ms - g_last_ep_ms) >= 500UL) {
+    if (!g_ep_poll_primed || elapsed_ms_safe(now_ms, g_last_ep_ms) >= 500UL) {
+        g_ep_poll_primed = true;
         g_last_ep_ms = now_ms;
         g_cached_ep_ok = wifi_mgr_get_epoch(&g_cached_ep_s);
     }
 
     watlvl_espnow_pkt_t en_pkt;
     if (espnow_rx_consume(&g_espnow, &en_pkt)) {
-        (void)pump_ctrl_on_espnow(&g_pump, now_ms,
+        (void)pump_ctrl_on_espnow(&g_pump, millis(),
                                   g_cached_ep_ok ? g_cached_ep_s : 0UL, &en_pkt);
     }
 
-    mqtt_mgr_poll(&g_mqtt_mgr, now_ms, wifi_ok, ota_busy,
+    mqtt_mgr_poll(&g_mqtt_mgr, now_ms, g_uptime_ms, wifi_ok, ota_busy,
                   &g_pump, &g_input, &g_ina, &g_espnow);
+    now_ms = millis();
+    uint8_t mon_mac[6] = {0};
+    if (mqtt_mgr_consume_monitor_mac(&g_mqtt_mgr, mon_mac)) {
+        if (nv_store_set_monitor_mac(&g_nv, mon_mac)) (void)nv_store_commit(&g_nv);
+        (void)espnow_rx_set_peer_mac(&g_espnow, mon_mac);
+    }
     handle_remote_cmd(mqtt_mgr_consume_cmd(&g_mqtt_mgr), now_ms);
 
     // 3. Deterministic safety & pump control evaluation + immediate SSR write
@@ -175,6 +212,9 @@ void loop(void) {
     pump_ctrl_poll(&g_pump, &g_nv, now_ms, mqtt_ok, g_cached_ep_ok, g_cached_ep_s);
     pump_ssr_hw_write(g_pump.pump_on);
     drain_pump_events(now_ms);
+    if (pump_ctrl_consume_fill_hist_dirty(&g_pump)) {
+        mqtt_mgr_request_fill_history(&g_mqtt_mgr);
+    }
 
     // 4. Audible & visual feedback (isolated from pump control)
     bool fault_active = (g_pump.fault != PUMP_FAULT_NONE);

@@ -21,6 +21,10 @@ bool wifi_mgr_is_connected(const wifi_mgr_t *ctx) {
     return ctx && (ctx->state == WIFI_ST_CONNECTED);
 }
 
+bool wifi_mgr_is_connecting(const wifi_mgr_t *ctx) {
+    return ctx && (ctx->state == WIFI_ST_CONNECTING);
+}
+
 #ifndef UNIT_TEST_HOST
 static wifi_mgr_t *g_wifi_ctx = nullptr;
 
@@ -56,6 +60,9 @@ static void wifi_begin_attempt(wifi_mgr_t *ctx, uint32_t now_ms) {
 static void wifi_try_start_mdns(wifi_mgr_t *ctx, uint32_t now_ms) {
     ctx->last_mdns_try_ms = now_ms;
     ctx->mdns_active = MDNS.begin(DEVICE_HOSTNAME);
+    if (ctx->mdns_active) {
+        (void)MDNS.addService("arduino", "tcp", OTA_PORT);
+    }
 }
 
 static void wifi_on_connected(wifi_mgr_t *ctx, uint32_t now_ms) {
@@ -71,9 +78,12 @@ static void wifi_on_connected(wifi_mgr_t *ctx, uint32_t now_ms) {
 static void wifi_on_disconnected(wifi_mgr_t *ctx, uint32_t now_ms, bool advance_backoff) {
     WiFi.persistent(false);
     WiFi.disconnect(false);
+    if (ctx->mdns_active) {
+        MDNS.end();
+        ctx->mdns_active = false;
+    }
     ctx->state = WIFI_ST_DISCONNECTED;
     ctx->state_since_ms = now_ms;
-    ctx->mdns_active = false;
     if (advance_backoff) {
         ctx->backoff_ms = wifi_next_backoff_ms(ctx->backoff_ms);
     }

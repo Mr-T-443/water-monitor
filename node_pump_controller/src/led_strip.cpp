@@ -42,9 +42,10 @@ void led_strip_init(led_strip_t *ctx, uint32_t now_ms) {
 }
 
 void led_strip_flash(led_strip_t *ctx, led_rgb_t color, uint32_t dur_ms, uint32_t now_ms) {
-    if (!ctx) return;
+    if (!ctx || dur_ms == 0UL) return;
     ctx->flash_color = color;
     ctx->flash_until_ms = now_ms + dur_ms;
+    ctx->flash_active = true;
 }
 
 static led_rgb_t hold_kind_color(btn_hold_kind_t kind) {
@@ -133,9 +134,12 @@ void led_strip_render(led_strip_t *ctx, const led_view_t *view, uint32_t now_ms)
         render_hold_feedback(ctx, view->hold_kind, view->hold_pct, now_ms);
         return;
     }
-    if ((int32_t)(ctx->flash_until_ms - now_ms) > 0) {
-        fill_all(ctx, ctx->flash_color);
-        return;
+    if (ctx->flash_active) {
+        if ((int32_t)(ctx->flash_until_ms - now_ms) > 0) {
+            fill_all(ctx, ctx->flash_color);
+            return;
+        }
+        ctx->flash_active = false;
     }
     if (view->ota_busy) {
         bool pulse = ((now_ms / 120UL) & 1UL) == 0UL;
@@ -168,16 +172,21 @@ void led_strip_hw_init(led_strip_t *ctx, uint32_t now_ms) {
 void led_strip_poll(led_strip_t *ctx, const led_view_t *view, uint32_t now_ms) {
 #if WS2812B_ENABLED
     if (!ctx || !view) return;
-    if ((uint32_t)(now_ms - ctx->last_frame_ms) < WS2812B_FRAME_MS) return;
+    if (elapsed_ms_safe(now_ms, ctx->last_frame_ms) < WS2812B_FRAME_MS) return;
     ctx->last_frame_ms = now_ms;
 
     led_strip_render(ctx, view, now_ms);
+    if (ctx->hw_primed && memcmp(ctx->pixels, ctx->last_pixels, sizeof(ctx->pixels)) == 0) {
+        return; // Unchanged frame: skip redundant 800 kHz UART1 DMA burst
+    }
     if (!g_strip.CanShow()) return;
     for (uint8_t i = 0U; i < WS2812B_LED_COUNT; i++) {
         led_rgb_t c = scale_rgb(ctx->pixels[i], WS2812B_BRIGHTNESS);
         g_strip.SetPixelColor(i, RgbColor(c.r, c.g, c.b));
     }
     g_strip.Show();
+    memcpy(ctx->last_pixels, ctx->pixels, sizeof(ctx->pixels));
+    ctx->hw_primed = true;
 #else
     (void)ctx;
     (void)view;

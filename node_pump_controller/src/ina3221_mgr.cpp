@@ -134,9 +134,17 @@ static void i2c_bus_recover(void) {
         delayMicroseconds(5U);
         if (digitalRead(INA_I2C_SDA_PIN) == HIGH) break;
     }
+    // Issue explicit STOP condition (SDA LOW -> SCL HIGH -> SDA HIGH) before Wire.begin()
+    pinMode(INA_I2C_SDA_PIN, OUTPUT_OPEN_DRAIN);
+    digitalWrite(INA_I2C_SDA_PIN, LOW);
+    delayMicroseconds(5U);
+    digitalWrite(INA_I2C_SCL_PIN, HIGH);
+    delayMicroseconds(5U);
+    digitalWrite(INA_I2C_SDA_PIN, HIGH);
+    delayMicroseconds(5U);
     Wire.begin(INA_I2C_SDA_PIN, INA_I2C_SCL_PIN);
     Wire.setClock(INA3221_I2C_HZ);
-    Wire.setClockStretchLimit(15000U);
+    Wire.setClockStretchLimit(1000U);
 }
 
 static bool i2c_write_u16(uint8_t addr, uint8_t reg, uint16_t val) {
@@ -150,7 +158,7 @@ static bool i2c_write_u16(uint8_t addr, uint8_t reg, uint16_t val) {
 static bool i2c_read_u16(uint8_t addr, uint8_t reg, uint16_t *out) {
     Wire.beginTransmission(addr);
     Wire.write(reg);
-    if (Wire.endTransmission(false) != 0U) return false;
+    if (Wire.endTransmission(true) != 0U) return false;
     if (Wire.requestFrom(static_cast<int>(addr), 2) != 2) return false;
     uint16_t hi = static_cast<uint16_t>(Wire.read());
     uint16_t lo = static_cast<uint16_t>(Wire.read());
@@ -217,7 +225,7 @@ static void poll_ina_probe(ina3221_mgr_t *ctx, uint32_t now_ms) {
 }
 
 static void poll_ina_wait_conv(ina3221_mgr_t *ctx, uint32_t now_ms) {
-    if ((uint32_t)(now_ms - ctx->state_since_ms) < INA3221_CONV_WAIT_MS) return;
+    if (elapsed_ms_safe(now_ms, ctx->state_since_ms) < INA3221_CONV_WAIT_MS) return;
 
     uint16_t mask_en = 0U;
     if (!i2c_read_u16(ctx->addr, INA_REG_MASK_EN, &mask_en) ||
@@ -248,7 +256,7 @@ void ina3221_hw_init(ina3221_mgr_t *ctx, uint32_t now_ms) {
 #if INA3221_ENABLED
     Wire.begin(INA_I2C_SDA_PIN, INA_I2C_SCL_PIN);
     Wire.setClock(INA3221_I2C_HZ);
-    Wire.setClockStretchLimit(15000U);
+    Wire.setClockStretchLimit(1000U);
 #endif
 }
 
@@ -260,7 +268,7 @@ void ina3221_mgr_poll(ina3221_mgr_t *ctx, uint32_t now_ms) {
         return;
     }
     if (ctx->state == INA_ST_IDLE) {
-        if ((uint32_t)(now_ms - ctx->last_sample_ms) < INA3221_SAMPLE_MS) return;
+        if (elapsed_ms_safe(now_ms, ctx->last_sample_ms) < INA3221_SAMPLE_MS) return;
         ctx->last_sample_ms = now_ms;
         if (!i2c_write_u16(ctx->addr, INA_REG_CONFIG, INA_CFG_TRIGGER)) {
             handle_ina_error(ctx, now_ms);
@@ -274,7 +282,7 @@ void ina3221_mgr_poll(ina3221_mgr_t *ctx, uint32_t now_ms) {
         poll_ina_wait_conv(ctx, now_ms);
         return;
     }
-    if ((uint32_t)(now_ms - ctx->state_since_ms) >= ctx->backoff_ms) {
+    if (elapsed_ms_safe(now_ms, ctx->state_since_ms) >= ctx->backoff_ms) {
         ctx->state = INA_ST_PROBE;
         ctx->state_since_ms = now_ms;
     }

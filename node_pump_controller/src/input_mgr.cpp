@@ -122,7 +122,7 @@ static void reset_hold_idle(input_mgr_t *ctx) {
 }
 
 static void eval_hold_progress(input_mgr_t *ctx, uint32_t now_ms, input_btn_evt_t evt) {
-    uint32_t elapsed = (uint32_t)(now_ms - ctx->hold_start_ms);
+    uint32_t elapsed = elapsed_ms_safe(now_ms, ctx->hold_start_ms);
     if (elapsed >= INPUT_BTN_HOLD_MS) {
         ctx->pending_evt = evt;
         ctx->btn_fsm = BTN_FSM_WAIT_RELEASE;
@@ -224,20 +224,32 @@ void input_mgr_hw_init(input_mgr_t *ctx, uint32_t now_ms) {
     pinMode(BTN_START_PIN, INPUT_PULLUP);
     pinMode(BTN_STOP_PIN, INPUT_PULLUP);
 
-    // Prime 5-sample median filter once on boot before Wi-Fi associates
+    // Collect 5 spaced raw ADC readings, seed filter with median before mode init
     for (uint8_t i = 0U; i < 5U; i++) {
-        input_mgr_feed_adc(ctx, (uint16_t)analogRead(A0));
+        uint16_t raw = static_cast<uint16_t>(analogRead(A0));
+        ctx->adc_med_ring[i] = (raw > 1023U) ? 1023U : raw;
+        if (i < 4U) delay(2U);
     }
+    ctx->adc_med_cnt = 5U;
+    ctx->adc_med_idx = 0U;
+    uint16_t med = median_u16(ctx->adc_med_ring, 5U);
+    for (uint8_t i = 0U; i < 4U; i++) ctx->adc_avg_ring[i] = med;
+    ctx->adc_avg_cnt = 4U;
+    ctx->adc_avg_idx = 0U;
+    ctx->adc_filtered = med;
+    ctx->mode = (med >= INPUT_MODE_MID_ADC) ? OP_MODE_MANUAL : OP_MODE_AUTO;
+    ctx->candidate_mode = ctx->mode;
+    ctx->mode_initialized = true;
     ctx->mode_changed_flag = false;
 }
 
 void input_mgr_poll(input_mgr_t *ctx, uint32_t now_ms) {
     if (!ctx) return;
-    if ((uint32_t)(now_ms - ctx->last_adc_ms) >= INPUT_ADC_PERIOD_MS) {
+    if (elapsed_ms_safe(now_ms, ctx->last_adc_ms) >= INPUT_ADC_PERIOD_MS) {
         ctx->last_adc_ms = now_ms;
         input_mgr_feed_adc(ctx, (uint16_t)analogRead(A0));
     }
-    if ((uint32_t)(now_ms - ctx->last_btn_ms) >= INPUT_BTN_PERIOD_MS) {
+    if (elapsed_ms_safe(now_ms, ctx->last_btn_ms) >= INPUT_BTN_PERIOD_MS) {
         ctx->last_btn_ms = now_ms;
         bool start_low = (digitalRead(BTN_START_PIN) == LOW);
         bool stop_low  = (digitalRead(BTN_STOP_PIN) == LOW);

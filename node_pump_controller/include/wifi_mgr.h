@@ -25,6 +25,7 @@ uint32_t wifi_next_backoff_ms(uint32_t current_ms);
 void wifi_mgr_init(wifi_mgr_t *ctx, uint32_t now_ms);
 void wifi_mgr_poll(wifi_mgr_t *ctx, uint32_t now_ms);
 bool wifi_mgr_is_connected(const wifi_mgr_t *ctx);
+bool wifi_mgr_is_connecting(const wifi_mgr_t *ctx);
 bool wifi_mgr_get_epoch(uint32_t *epoch_out);
 
 #endif /* WIFI_MGR_H */
