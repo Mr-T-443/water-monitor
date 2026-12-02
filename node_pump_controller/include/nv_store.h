@@ -1,0 +1,38 @@
+#ifndef NV_STORE_H
+#define NV_STORE_H
+
+#include "config.h"
+
+typedef struct {
+    uint32_t last_done_day_id;   // Local day ID when daily 7 AM schedule completed/skipped
+    uint32_t run_day_id;         // Local day ID of an in-progress run (for power-loss recovery)
+    uint32_t fault_until_epoch;  // UTC epoch when latched fault expires (0 if unsynced/none)
+    uint8_t  run_in_progress;    // 1 if filling was active before power loss
+    uint8_t  fault_code;         // Persisted pump_fault_t code across brief power glitches
+    uint8_t  has_peer_mac;       // 1 if monitor_mac is valid
+    uint8_t  monitor_mac[6];     // ESP-07 STA MAC address
+} pump_nv_state_t;
+
+typedef struct {
+    pump_nv_state_t live;
+    pump_nv_state_t committed;
+    bool            loaded_from_flash;
+    bool            dirty;
+    uint32_t        commit_count;
+} nv_store_t;
+
+void nv_store_init(nv_store_t *ctx);
+bool nv_store_mark_sched_start(nv_store_t *ctx, uint32_t day_id);
+bool nv_store_mark_sched_done(nv_store_t *ctx, uint32_t day_id);
+bool nv_store_clear_run_in_progress(nv_store_t *ctx);
+bool nv_store_set_fault(nv_store_t *ctx, uint8_t fault_code, uint32_t until_epoch);
+bool nv_store_set_monitor_mac(nv_store_t *ctx, const uint8_t mac[6]);
+bool nv_store_commit(nv_store_t *ctx);
+
+#ifdef UNIT_TEST_HOST
+void     nv_store_test_reset(void);
+void     nv_store_test_corrupt(void);
+uint32_t nv_store_test_flash_writes(void);
+#endif
+
+#endif /* NV_STORE_H */

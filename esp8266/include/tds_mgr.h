@@ -13,6 +13,8 @@ typedef struct {
     uint16_t ulvl_full_mm;
     bool     has_custom_wrom;
     uint8_t  water_rom[8];
+    bool     has_pump_mac;
+    uint8_t  pump_mac[6];
 } esp_runtime_cfg_t;
 
 typedef struct {
@@ -36,6 +38,7 @@ void     tds_mgr_reset_defaults(tds_mgr_t *ctx);
 bool     tds_mgr_calibrate(tds_mgr_t *ctx, uint16_t ppm, bool has_temp, int16_t temp_c100);
 bool     tds_mgr_apply_cfg(tds_mgr_t *ctx, const esp_runtime_cfg_t *next_cfg);
 bool     tds_mgr_set_water_rom(tds_mgr_t *ctx, bool use_default, const uint8_t rom[8]);
+bool     tds_mgr_set_pump_mac(tds_mgr_t *ctx, const uint8_t mac[6]);
 
 void     tds_mgr_process_frame(tds_mgr_t *ctx, uint32_t now_ms, char *jsonl_buf,
                                uint16_t *len_io, uint16_t buf_cap);

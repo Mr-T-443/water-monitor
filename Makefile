@@ -34,9 +34,9 @@ ESP_SRCS      := $(addprefix $(ESP_DIR)/src/,main.cpp wifi_mgr.cpp ota_mgr.cpp l
 ESP_HDRS      := $(addprefix $(ESP_DIR)/include/,config.h wifi_mgr.h ota_mgr.h leo_uart.h mqtt_mgr.h espnow_link.h status_led.h tds_mgr.h)
 ESP_TEST_SRC  := $(ESP_DIR)/tests/test_esp8266.cpp $(addprefix $(ESP_DIR)/src/,wifi_mgr.cpp ota_mgr.cpp leo_uart.cpp mqtt_mgr.cpp espnow_link.cpp status_led.cpp tds_mgr.cpp)
 
-PUMP_SRCS     := $(addprefix $(PUMP_DIR)/src/,main.cpp wifi_mgr.cpp ota_mgr.cpp espnow_rx.cpp level_arbiter.cpp mqtt_mgr.cpp status_led.cpp)
-PUMP_HDRS     := $(addprefix $(PUMP_DIR)/include/,config.h wifi_mgr.h ota_mgr.h espnow_rx.h level_arbiter.h mqtt_mgr.h status_led.h)
-PUMP_TEST_SRC := $(PUMP_DIR)/tests/test_pump_controller.cpp $(addprefix $(PUMP_DIR)/src/,wifi_mgr.cpp ota_mgr.cpp espnow_rx.cpp level_arbiter.cpp mqtt_mgr.cpp status_led.cpp)
+PUMP_SRCS     := $(addprefix $(PUMP_DIR)/src/,main.cpp wifi_mgr.cpp ota_mgr.cpp nv_store.cpp input_mgr.cpp ina3221_mgr.cpp buzzer.cpp led_strip.cpp espnow_rx.cpp pump_ctrl.cpp mqtt_mgr.cpp status_led.cpp)
+PUMP_HDRS     := $(addprefix $(PUMP_DIR)/include/,config.h wifi_mgr.h ota_mgr.h nv_store.h input_mgr.h ina3221_mgr.h buzzer.h led_strip.h espnow_rx.h pump_ctrl.h mqtt_mgr.h status_led.h)
+PUMP_TEST_SRC := $(PUMP_DIR)/tests/test_pump_controller.cpp $(addprefix $(PUMP_DIR)/src/,wifi_mgr.cpp ota_mgr.cpp nv_store.cpp input_mgr.cpp ina3221_mgr.cpp buzzer.cpp led_strip.cpp espnow_rx.cpp pump_ctrl.cpp mqtt_mgr.cpp status_led.cpp)
 
 CC            := avr-gcc
 HOST_CC       := gcc

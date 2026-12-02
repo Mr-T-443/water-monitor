@@ -74,6 +74,8 @@ All embedded nodes attempt brokers in strict priority order:
 | `water_monitor/node_water_monitor/esp8266` | **PUB** | ESP-07 (`node_water_monitor`) | Dashboard | `0` (LWT `1`) | `true` | Every `4 s` | `{}\n` (retained) |
 | `water_monitor/node_water_monitor/cmd` | **SUB** | Dashboard / operator | ESP-07 (`node_water_monitor`) | `0` | `false` | On demand | N/A |
 | `water_monitor/node_pump_controller/telemetry` | **PUB** | ESP-12F (`node_pump_controller`) | Dashboard | `0` (LWT `1`) | `true` | Every `4 s` | `{}\n` (retained) |
+| `water_monitor/node_pump_controller/events` | **PUB** | ESP-12F (`node_pump_controller`) | Dashboard, monitors | `0` | `false` | On event | None |
+| `water_monitor/node_pump_controller/mac` | **PUB** | ESP-12F (`node_pump_controller`) | ESP-07 (`node_water_monitor`) | `0` | `true` | Startup / reconnect | None |
 | `water_monitor/node_pump_controller/cmd` | **SUB** | Dashboard / operator | ESP-12F (`node_pump_controller`) | `0` | `false` | On demand | N/A |
 
 ### 3.1 How Command Responses Work (No Separate `/ack` Topic)
@@ -82,7 +84,7 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 - **`tds_cal` / `tds_reset`:** `probes.tds` updates (or resets its 24-hour `[live, avg, min, max]` stats) on `/leonardo`.
 - **`cfg`:** `watlvl.wlvl`, `watlvl.ulvl`, and `probes.tds` immediately reflect the new thresholds/geometry on subsequent `4 s` frames.
 - **Water node `reboot`:** ESP-07 forwards `{"cmd":"reboot"}\n` to Leonardo over UART1 (ESP-07 stays online); Leonardo pauses briefly, then `leonardo.up` resets near `0` and `leonardo.rbt` resets near `604800`.
-- **Pump `pump_auto` / `pump_on` / `pump_off`:** `node_pump_controller/telemetry` updates `mode` and `pump` on the next `4 s` tick.
+- **Pump `pump_on` / `pump_off`:** `node_pump_controller/telemetry` updates `pump` and `reason` on the next `4 s` tick (mode changes are controlled strictly by the physical `A0` switch).
 - **Pump `reboot`:** Pump controller sets relay OFF, closes MQTT, and restarts ESP-12F (`up` resets near `0`).
 
 ### 3.2 LWT Offline Detection & Stream Staleness
@@ -211,37 +213,15 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 
 ---
 
-### 4.4 `water_monitor/node_pump_controller/telemetry` (ESP-12F Pump Controller)
-- **Retained:** `true` | **Cadence:** `4 s` | **Max Size:** `280 B` | **LWT:** `{}\n`
+### 4.4 `water_monitor/node_pump_controller/telemetry`, `/events`, and `/mac` (ESP-12F Pump Controller)
+- **`/telemetry`:** Retained `true`, cadence `4 s`, max size `640 B`, LWT `{}\n`. Reports `ep`, `host`, `ip`, `rssi`, `up`, `heap`, physical `mode` (`"auto"` / `"manual"`), `adc`, `lvl`, `src`, `seq`, `pump`, `reason`, `run_s`, `fault`, `flt_rem`, `sched_day`, `rec`, `espnow`, `en_ack`, and 3-rail `ina` (`24v`/`5v`/`3.3v`: `v`, `i`, `w`, `sv`).
+- **`/events`:** Retained `false`, on-event JSONL (e.g., `{"ep":...,"evt":"fault_timeout_30m","mode":"auto","pump":0,"lvl":1,"fault":"timeout_30m","run_s":1800}\n`).
+- **`/mac`:** Retained `true`, published at startup/reconnect (`{"ep":...,"mac":"a4:cf:12:34:56:78","host":"node_pump_controller.local"}\n`) for ESP-07 ESP-NOW auto-pairing.
 
-**Example Payload:**
-```json
-{"ep":1796200000,"host":"node_pump_controller.local","ip":"192.168.1.15","rssi":-58,"up":3600,"heap":41200,"lvl":3,"src":"mqtt","seq":412,"pump":0,"mode":"auto","espnow":"ok","mqtt_rx":412,"en_rx":0,"dup":0,"stale":0,"pub_ok":900,"drop":0}
-```
-
-| Field | Type | Values / Unit | Meaning |
-|---|---|---|---|
-| `ep` | `uint32` | Unix seconds | SNTP epoch (`0` if unsynced) |
-| `host` | `string` | mDNS hostname | `"node_pump_controller.local"` |
-| `ip` | `string` | IPv4 | LAN IP address |
-| `rssi` | `int` | dBm | Wi-Fi RSSI |
-| `up` | `uint32` | seconds | Uptime (7-day auto-restart deferred while `pump == 1` or OTA active) |
-| `heap` | `uint32` | bytes | Free ESP8266 heap (out of `81,920 B` DRAM) |
-| `lvl` | `0..5 \| null` | Tank step | Arbitrated active water level (`null` if all links timed out `> 20 s`) |
-| `src` | `string` | `"mqtt" \| "espnow" \| "none"` | Currently winning level source (`mqtt` preferred; falls back to `espnow` if MQTT silent `> 12 s`) |
-| `seq` | `uint32` | monotonic counter | Last accepted sequence number |
-| `pump` | `0 \| 1` | relay state | `1` = pump relay ON (`GPIO5`), `0` = OFF |
-| `mode` | `string` | `"auto" \| "on" \| "off"` | Active pump control mode |
-| `espnow` | `string` | `"ok" \| "unconfigured" \| "err"` | ESP-NOW fallback receiver status |
-| `mqtt_rx` / `en_rx` | `uint32` | counters | Accepted level frames via MQTT / ESP-NOW |
-| `dup` / `stale` | `uint32` | counters | Dropped duplicate-sequence / stale (`> 30 s` old) frames |
-| `pub_ok` / `drop` | `uint32` | counters | Published / dropped telemetry outbox frames |
-
-**Pump Safety Interlocks (Enforced in Firmware `level_arbiter.cpp`):**
-- **Auto Start:** `lvl <= 1` (20% or lower) -> pump ON.
-- **Auto / Manual Full Cutoff:** `lvl >= 5` (100% Full) -> pump forced OFF (even in `"on"` manual mode).
-- **Link-Loss Fail-Safe:** If both MQTT and ESP-NOW are silent `> 20 s` (`WATLVL_HOLD_TIMEOUT_MS`), `lvl` becomes `null` and Auto mode forces pump OFF.
-- **Max Continuous Run Cutoff:** `30 minutes` (`1,800,000 ms`) continuous run latches a safety lockout (pump OFF) until a new mode command (`pump_auto`, `pump_on`, `pump_off`) is received.
+**Pump Safety Interlocks (Enforced in Firmware `pump_ctrl.cpp`):**
+- **Auto Mode (`A0` LOW):** Starts at `lvl == 0`, stops at `lvl == 5`, and runs 07:00 AM IST daily fill (skips if `lvl == 5`, fills to `5` if `lvl <= 4`). Stops on total link loss (`> 20 s`).
+- **Manual Mode (`A0` HIGH):** Explicit START/STOP only (3 s button hold or MQTT `pump_on`/`pump_off`); ignores `0`/`5` water levels and 07:00 schedule.
+- **30-Minute Max-Run & 5-Minute Fill-Check Lockouts:** Both Auto and Manual enforce a `30 min` continuous runtime cutoff and require tank level `>= 2` (`25%`) within `5 min` of start; violations latch a `3-hour` persisted lockout cleared only by holding START + STOP for `3 s`.
 
 ---
 
@@ -335,14 +315,13 @@ Disable ultrasonic `ulvl` mapping:
 
 ### 5.2 Pump Controller Node — `water_monitor/node_pump_controller/cmd`
 
-- **Max Payload:** `128 B` (min `12 B`). Publish with QoS `0`, `retain: false`.
+- **Max Payload:** `128 B` (min `12 B`). Publish with QoS `0`, `retain: false`. Mode changes are strictly forbidden over MQTT (controlled only by the physical `A0` switch).
 
 | Command Payload | Effect |
 |---|---|
-| `{"cmd":"pump_auto"}` | Switch to Automatic mode (ON when `lvl <= 1`, OFF when `lvl >= 5`); clears 30-min run lockout. |
-| `{"cmd":"pump_on"}` | Manual ON (still honors full-tank cutoff `lvl >= 5` and 30-min max-run cutoff); clears lockout. |
-| `{"cmd":"pump_off"}` | Manual OFF (forces relay OFF immediately). |
-| `{"cmd":"reboot"}` | Forces pump relay OFF, shuts down MQTT cleanly, and restarts the ESP-12F. |
+| `{"cmd":"pump_on"}` (or `"start"`) | Manual-mode ON (honors 30-min max-run, 5-min fill-check, and 3-hour lockout). |
+| `{"cmd":"pump_off"}` (or `"stop"`) | Stops pump immediately (works in Auto and Manual modes). |
+| `{"cmd":"reboot"}` | Forces pump SSR OFF, shuts down MQTT cleanly, and restarts the ESP-12F. |
 
 ---
 

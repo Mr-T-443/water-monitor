@@ -502,6 +502,49 @@ static void test_wrom_mqtt_uart_and_eeprom(void) {
     assert(!mgr2.cfg.has_custom_wrom);
 }
 
+static void test_espnow_mac_discovery_and_persistence(void) {
+    uint8_t mac[6] = {0};
+    assert(espnow_parse_mac_str("a4:cf:12:34:56:78", mac));
+    assert(mac[0] == 0xA4U && mac[5] == 0x78U);
+    assert(espnow_parse_mac_str("A4-CF-12-34-56-78", mac));
+    assert(!espnow_parse_mac_str("00:00:00:00:00:00", mac));
+    assert(!espnow_parse_mac_str("ff:ff:ff:ff:ff:ff", mac));
+    assert(!espnow_parse_mac_str("01:00:5e:00:00:fb", mac)); // Multicast bit rejected
+    assert(!espnow_parse_mac_str("a4:cf:12:34:56", mac));
+
+    const char *mqtt_mac = "{\"mac\":\"a4:cf:12:34:56:78\",\"ep\":1796200000}\n";
+    assert(mqtt_parse_mac_payload(reinterpret_cast<const uint8_t *>(mqtt_mac),
+                                  strlen(mqtt_mac), mac));
+    assert(mac[0] == 0xA4U && mac[1] == 0xCFU && mac[5] == 0x78U);
+    const char *bad_mac = "{\"mac\":\"ff:ff:ff:ff:ff:ff\"}\n";
+    assert(!mqtt_parse_mac_payload(reinterpret_cast<const uint8_t *>(bad_mac),
+                                   strlen(bad_mac), mac));
+
+    espnow_hello_pkt_t hello{};
+    espnow_pack_hello(&hello, ESPNOW_ROLE_PUMP_ID, 6U, mac);
+    espnow_hello_pkt_t out{};
+    assert(espnow_unpack_hello(reinterpret_cast<const uint8_t *>(&hello), sizeof(hello), &out));
+    assert(out.node_role == ESPNOW_ROLE_PUMP_ID && out.channel == 6U &&
+           memcmp(out.mac, mac, 6U) == 0);
+    uint8_t raw[sizeof(hello)];
+    memcpy(raw, &hello, sizeof(hello));
+    raw[9] ^= 0x80U;
+    assert(!espnow_unpack_hello(raw, sizeof(raw), &out));
+
+    tds_mgr_test_reset_eeprom();
+    tds_mgr_t mgr;
+    tds_mgr_init(&mgr, 100UL);
+    assert(!mgr.cfg.has_pump_mac);
+    assert(tds_mgr_set_pump_mac(&mgr, mac));
+    assert(!tds_mgr_set_pump_mac(&mgr, mac)); // Idempotent: skips redundant flash write
+
+    tds_mgr_t mgr2;
+    tds_mgr_init(&mgr2, 200UL);
+    assert(mgr2.cfg.has_pump_mac && memcmp(mgr2.cfg.pump_mac, mac, 6U) == 0);
+    tds_mgr_reset_defaults(&mgr2);
+    assert(mgr2.cfg.has_pump_mac && memcmp(mgr2.cfg.pump_mac, mac, 6U) == 0);
+}
+
 int main(void) {
     test_wifi_backoff_and_intervals();
     test_watlvl_extraction_and_espnow_packet();
@@ -511,6 +554,7 @@ int main(void) {
     test_tds_mgr_calc_and_persistence();
     test_runtime_cfg_and_ulvl();
     test_wrom_mqtt_uart_and_eeprom();
+    test_espnow_mac_discovery_and_persistence();
     printf("ALL ESP8266 UNIT & ADVERSARIAL TESTS PASSED\n");
     return 0;
 }

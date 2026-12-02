@@ -63,6 +63,11 @@ static void apply_cfg_patch(const mqtt_cfg_patch_t *patch) {
     (void)tds_mgr_apply_cfg(&g_tds, &next);
 }
 
+static void register_pump_peer_mac(const uint8_t mac[6]) {
+    (void)espnow_tx_set_peer_mac(&g_espnow, mac);
+    (void)tds_mgr_set_pump_mac(&g_tds, mac);
+}
+
 static void handle_mqtt_commands(void) {
     if (mqtt_mgr_consume_reboot_cmd(&g_mqtt_mgr)) {
         leo_uart_request_reboot(&g_uart);
@@ -85,6 +90,13 @@ static void handle_mqtt_commands(void) {
     if (mqtt_mgr_consume_wrom_cmd(&g_mqtt_mgr, &wrom_def, wrom)) {
         (void)tds_mgr_set_water_rom(&g_tds, wrom_def, wrom);
         leo_uart_request_wrom(&g_uart, wrom_def, wrom);
+    }
+    uint8_t peer_mac[6] = {0};
+    if (mqtt_mgr_consume_peer_mac(&g_mqtt_mgr, peer_mac)) {
+        register_pump_peer_mac(peer_mac);
+    }
+    if (espnow_tx_consume_hello(&g_espnow, peer_mac)) {
+        register_pump_peer_mac(peer_mac);
     }
 }
 
@@ -115,7 +127,8 @@ void setup(void) {
         leo_uart_request_wrom(&g_uart, false, g_tds.cfg.water_rom);
     }
     wifi_mgr_init(&g_wifi, now_ms);
-    espnow_tx_init(&g_espnow);
+    espnow_tx_init(&g_espnow,
+                   g_tds.cfg.has_pump_mac ? g_tds.cfg.pump_mac : nullptr);
     ota_mgr_init(&g_ota);
     mqtt_mgr_init(&g_mqtt_mgr);
 

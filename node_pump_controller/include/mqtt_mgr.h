@@ -3,7 +3,9 @@
 
 #include "config.h"
 #include "espnow_rx.h"
-#include "level_arbiter.h"
+#include "ina3221_mgr.h"
+#include "input_mgr.h"
+#include "pump_ctrl.h"
 #include "wifi_mgr.h"
 
 typedef enum : uint8_t {
@@ -15,11 +17,10 @@ typedef enum : uint8_t {
 } mqtt_state_t;
 
 typedef enum : uint8_t {
-    PUMP_CMD_NONE     = 0,
-    PUMP_CMD_REBOOT   = 1,
-    PUMP_CMD_PUMP_ON  = 2,
-    PUMP_CMD_PUMP_OFF = 3,
-    PUMP_CMD_AUTO     = 4
+    PUMP_CMD_NONE   = 0,
+    PUMP_CMD_REBOOT = 1,
+    PUMP_CMD_START  = 2,
+    PUMP_CMD_STOP   = 3
 } pump_cmd_t;
 
 typedef struct {
@@ -39,8 +40,39 @@ typedef struct {
 } mqtt_tel_outbox_t;
 
 typedef struct {
+    char     payload[MQTT_EVT_PAYLOAD_MAX];
+    uint16_t len;
+    uint8_t  retries;
+} mqtt_evt_slot_t;
+
+typedef struct {
+    mqtt_evt_slot_t slots[MQTT_EVT_OUTBOX_SLOTS];
+    uint8_t         head;
+    uint8_t         tail;
+    uint8_t         count;
+    uint32_t        published;
+    uint32_t        dropped;
+    uint32_t        errors;
+} mqtt_evt_outbox_t;
+
+typedef struct {
+    const pump_ctrl_t   *pump;
+    const input_mgr_t   *input;
+    const ina3221_mgr_t *ina;
+    const espnow_rx_t   *espnow;
+    uint32_t             now_ms;
+    uint32_t             epoch_s;
+    bool                 epoch_valid;
+    uint32_t             uptime_s;
+    uint32_t             free_heap;
+    int32_t              rssi;
+    uint8_t              ip[4];
+} pump_tel_snap_t;
+
+typedef struct {
     mqtt_state_t      state;
     uint8_t           broker_idx;
+    uint8_t           drain_rr;
     uint32_t          state_since_ms;
     uint32_t          backoff_ms;
     uint32_t          last_status_ms;
@@ -51,8 +83,10 @@ typedef struct {
     bool              dns_done;
     bool              dns_ok;
     bool              status_sent_once;
+    bool              mac_pub_pending;
     pump_cmd_t        pending_cmd;
     mqtt_tel_outbox_t tel_outbox;
+    mqtt_evt_outbox_t evt_outbox;
 } mqtt_mgr_t;
 
 uint32_t    mqtt_next_backoff_ms(uint32_t current_ms);
@@ -64,18 +98,37 @@ bool        mqtt_parse_watlvl_payload(const uint8_t *data, size_t len,
                                       uint8_t *lvl_out, uint32_t *seq_out,
                                       uint32_t *ep_out);
 
+size_t      mqtt_format_telemetry_jsonl(char *buf, size_t cap,
+                                        const mqtt_mgr_t *ctx,
+                                        const pump_tel_snap_t *snap);
+size_t      mqtt_format_event_jsonl(char *buf, size_t cap,
+                                    const pump_ctrl_t *pump,
+                                    pump_event_t evt,
+                                    uint32_t epoch_s,
+                                    uint32_t now_ms);
+size_t      mqtt_format_mac_jsonl(char *buf, size_t cap,
+                                  const uint8_t mac[6],
+                                  uint32_t epoch_s);
+
 bool             mqtt_tel_outbox_push(mqtt_tel_outbox_t *box, const char *jsonl, uint16_t len);
 mqtt_tel_slot_t *mqtt_tel_outbox_peek(mqtt_tel_outbox_t *box);
 void             mqtt_tel_outbox_pop(mqtt_tel_outbox_t *box);
 
+bool             mqtt_evt_outbox_push(mqtt_evt_outbox_t *box, const char *jsonl, uint16_t len);
+mqtt_evt_slot_t *mqtt_evt_outbox_peek(mqtt_evt_outbox_t *box);
+void             mqtt_evt_outbox_pop(mqtt_evt_outbox_t *box);
+
 void       mqtt_mgr_init(mqtt_mgr_t *ctx);
 bool       mqtt_mgr_enqueue_telemetry(mqtt_mgr_t *ctx, const char *jsonl, uint16_t len);
+bool       mqtt_mgr_enqueue_event(mqtt_mgr_t *ctx, const pump_ctrl_t *pump,
+                                  pump_event_t evt, uint32_t epoch_s, uint32_t now_ms);
 bool       mqtt_mgr_is_connected(const mqtt_mgr_t *ctx);
 pump_cmd_t mqtt_mgr_consume_cmd(mqtt_mgr_t *ctx);
 
 #ifndef UNIT_TEST_HOST
 void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, bool wifi_connected,
-                   bool ota_busy, level_arbiter_t *arb, const espnow_rx_t *en);
+                   bool ota_busy, pump_ctrl_t *pump, const input_mgr_t *input,
+                   const ina3221_mgr_t *ina, const espnow_rx_t *en);
 void mqtt_mgr_shutdown(mqtt_mgr_t *ctx);
 #endif
 

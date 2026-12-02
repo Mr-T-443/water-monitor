@@ -1,0 +1,2979 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Water Monitor &amp; Pump Controller — Local LAN MQTT Dashboard</title>
+  <style>
+    /* ==========================================================================
+       1. DESIGN TOKENS & THEME SYSTEM (Zero external dependencies)
+       ========================================================================== */
+    :root {
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --radius-pill: 9999px;
+
+      /* Dark Theme (Default) */
+      --bg-app: #0b1120;
+      --bg-surface: #111827;
+      --bg-surface-2: #1e293b;
+      --bg-surface-hover: #263348;
+      --bg-input: #0f172a;
+      --border: #263244;
+      --border-strong: #374760;
+
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+
+      --accent-cyan: #06b6d4;
+      --accent-cyan-bg: rgba(6, 182, 212, 0.14);
+      --accent-blue: #3b82f6;
+      --accent-blue-bg: rgba(59, 130, 246, 0.14);
+      --accent-emerald: #10b981;
+      --accent-emerald-bg: rgba(16, 185, 129, 0.15);
+      --accent-amber: #f59e0b;
+      --accent-amber-bg: rgba(245, 158, 11, 0.15);
+      --accent-rose: #f43f5e;
+      --accent-rose-bg: rgba(244, 63, 94, 0.15);
+      --accent-violet: #8b5cf6;
+      --accent-violet-bg: rgba(139, 92, 246, 0.15);
+
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+      --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.45);
+      --header-bg: rgba(11, 17, 32, 0.88);
+    }
+
+    html[data-theme="light"] {
+      --bg-app: #f1f5f9;
+      --bg-surface: #ffffff;
+      --bg-surface-2: #f8fafc;
+      --bg-surface-hover: #eef2f6;
+      --bg-input: #ffffff;
+      --border: #dce3ec;
+      --border-strong: #cbd5e1;
+
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+
+      --accent-cyan: #0891b2;
+      --accent-cyan-bg: rgba(8, 145, 178, 0.12);
+      --accent-blue: #2563eb;
+      --accent-blue-bg: rgba(37, 99, 235, 0.12);
+      --accent-emerald: #059669;
+      --accent-emerald-bg: rgba(5, 150, 105, 0.12);
+      --accent-amber: #d97706;
+      --accent-amber-bg: rgba(217, 119, 6, 0.12);
+      --accent-rose: #e11d48;
+      --accent-rose-bg: rgba(225, 29, 72, 0.12);
+      --accent-violet: #7c3aed;
+      --accent-violet-bg: rgba(124, 58, 237, 0.12);
+
+      --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
+      --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.12);
+      --header-bg: rgba(255, 255, 255, 0.9);
+    }
+
+    /* ==========================================================================
+       2. BASE RESET & TYPOGRAPHY
+       ========================================================================== */
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-app);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    button, input, select {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+    }
+
+    /* ==========================================================================
+       3. HEADER & NAVIGATION
+       ========================================================================== */
+    .app-header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--header-bg);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .header-inner {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 10px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-md);
+      background: linear-gradient(135deg, var(--accent-cyan), var(--accent-blue));
+      display: grid;
+      place-items: center;
+      color: #fff;
+      flex-shrink: 0;
+      box-shadow: 0 2px 10px rgba(6, 182, 212, 0.35);
+    }
+
+    .brand-title {
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .header-status-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      white-space: nowrap;
+    }
+
+    .pill-sm { padding: 2px 8px; font-size: 11px; }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--text-muted);
+    }
+
+    .dot.live { background: var(--accent-emerald); box-shadow: 0 0 0 3px var(--accent-emerald-bg); }
+    .dot.delayed { background: var(--accent-amber); box-shadow: 0 0 0 3px var(--accent-amber-bg); }
+    .dot.stale, .dot.offline { background: var(--accent-rose); box-shadow: 0 0 0 3px var(--accent-rose-bg); }
+    .dot.connecting { background: var(--accent-cyan); animation: pulse 1.2s infinite; }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Tabs bar */
+    .tabs-bar {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 0 16px;
+      display: flex;
+      gap: 4px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .tabs-bar::-webkit-scrollbar { display: none; }
+
+    .tab-btn {
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      padding: 10px 14px;
+      font-weight: 600;
+      font-size: 13px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      white-space: nowrap;
+      transition: color 0.15s, border-color 0.15s, background 0.15s;
+      border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    }
+
+    .tab-btn:hover { color: var(--text-primary); background: var(--bg-surface-2); }
+    .tab-btn.active {
+      color: var(--accent-cyan);
+      border-bottom-color: var(--accent-cyan);
+    }
+
+    /* ==========================================================================
+       4. BUTTONS, BADGES, BANNERS & LAYOUT
+       ========================================================================== */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 13px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, transform 0.08s, opacity 0.15s;
+      min-height: 36px;
+    }
+
+    .btn:hover:not(:disabled) { background: var(--bg-surface-hover); border-color: var(--border-strong); }
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .btn-sm { padding: 5px 10px; font-size: 12px; min-height: 30px; }
+    .btn-icon { padding: 7px; width: 36px; height: 36px; }
+
+    .btn-primary { background: var(--accent-cyan); border-color: var(--accent-cyan); color: #04131c; }
+    .btn-primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent-cyan); border-color: var(--accent-cyan); }
+
+    .btn-emerald { background: var(--accent-emerald-bg); border-color: var(--accent-emerald); color: var(--accent-emerald); }
+    .btn-emerald:hover:not(:disabled) { background: var(--accent-emerald); color: #fff; }
+    .btn-emerald.active-mode { background: var(--accent-emerald); color: #fff; box-shadow: 0 0 0 3px var(--accent-emerald-bg); }
+
+    .btn-amber { background: var(--accent-amber-bg); border-color: var(--accent-amber); color: var(--accent-amber); }
+    .btn-amber:hover:not(:disabled) { background: var(--accent-amber); color: #111827; }
+    .btn-amber.active-mode { background: var(--accent-amber); color: #111827; box-shadow: 0 0 0 3px var(--accent-amber-bg); }
+
+    .btn-rose { background: var(--accent-rose-bg); border-color: var(--accent-rose); color: var(--accent-rose); }
+    .btn-rose:hover:not(:disabled) { background: var(--accent-rose); color: #fff; }
+    .btn-rose.active-mode { background: var(--accent-rose); color: #fff; box-shadow: 0 0 0 3px var(--accent-rose-bg); }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+    }
+    .badge-live { background: var(--accent-emerald-bg); color: var(--accent-emerald); }
+    .badge-delayed { background: var(--accent-amber-bg); color: var(--accent-amber); }
+    .badge-stale, .badge-offline, .badge-err { background: var(--accent-rose-bg); color: var(--accent-rose); }
+    .badge-wait, .badge-neutral { background: var(--bg-surface-2); color: var(--text-secondary); border: 1px solid var(--border); }
+    .badge-cyan { background: var(--accent-cyan-bg); color: var(--accent-cyan); }
+    .badge-blue { background: var(--accent-blue-bg); color: var(--accent-blue); }
+
+    .banner {
+      max-width: 1440px;
+      margin: 12px auto 0;
+      padding: 0 16px;
+    }
+
+    .banner-inner {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--accent-amber);
+      background: var(--accent-amber-bg);
+      color: var(--text-primary);
+      font-size: 13px;
+    }
+
+    .banner-inner.danger {
+      border-color: var(--accent-rose);
+      background: var(--accent-rose-bg);
+    }
+
+    .main-container {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 16px;
+    }
+
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    /* Grids */
+    .grid { display: grid; gap: 16px; }
+    .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .grid-hero { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.3fr); }
+
+    @media (max-width: 1120px) {
+      .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-hero { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 720px) {
+      .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
+      .header-inner { padding: 10px 12px; }
+      .main-container { padding: 12px; }
+    }
+
+    /* ==========================================================================
+       5. CARDS & TELEMETRY COMPONENTS
+       ========================================================================== */
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .card-title {
+      font-size: 14px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--text-primary);
+    }
+
+    .card-subtitle {
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .kpi-value {
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+    }
+
+    .kpi-unit {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      margin-left: 3px;
+    }
+
+    .tuple-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+    .tuple-row span strong { color: var(--text-primary); font-weight: 600; }
+
+    /* Tank Visualization */
+    .tank-layout {
+      display: grid;
+      grid-template-columns: 130px minmax(0, 1fr);
+      gap: 18px;
+      align-items: center;
+    }
+    @media (max-width: 480px) {
+      .tank-layout { grid-template-columns: 1fr; justify-items: center; }
+    }
+
+    .tank-shell {
+      position: relative;
+      width: 124px;
+      height: 210px;
+      border: 3px solid var(--border-strong);
+      border-radius: 16px;
+      background: var(--bg-input);
+      overflow: hidden;
+      box-shadow: inset 0 4px 12px rgba(0, 0, 0, 0.35);
+    }
+
+    .tank-water {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 0%;
+      background: linear-gradient(180deg, rgba(6, 182, 212, 0.82) 0%, rgba(37, 99, 235, 0.92) 100%);
+      transition: height 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .tank-water::before {
+      content: "";
+      position: absolute;
+      top: -4px;
+      left: 0;
+      right: 0;
+      height: 8px;
+      background: rgba(255, 255, 255, 0.28);
+      border-radius: 50%;
+    }
+
+    .tank-ticks {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 10px 8px;
+      pointer-events: none;
+    }
+
+    .tank-tick {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+      font-weight: 700;
+      color: rgba(255, 255, 255, 0.75);
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+      border-bottom: 1px dashed rgba(255, 255, 255, 0.22);
+      padding-bottom: 2px;
+    }
+
+    .tank-center-label {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      pointer-events: none;
+    }
+
+    .tank-pct {
+      font-size: 26px;
+      font-weight: 800;
+      color: #fff;
+      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.75);
+    }
+
+    .mini-stat-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      width: 100%;
+    }
+
+    .mini-stat {
+      background: var(--bg-surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 10px 12px;
+    }
+
+    .mini-stat-label {
+      font-size: 11px;
+      color: var(--text-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      font-weight: 600;
+    }
+
+    .mini-stat-val {
+      font-size: 17px;
+      font-weight: 700;
+      margin-top: 3px;
+    }
+
+    /* Pump Relay Banner */
+    .pump-status-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface-2);
+      border: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+
+    .relay-indicator {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .relay-lamp {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      border: 2px solid var(--border-strong);
+    }
+    .relay-lamp.on {
+      background: var(--accent-emerald);
+      border-color: #a7f3d0;
+      box-shadow: 0 0 12px var(--accent-emerald);
+    }
+
+    .pump-actions {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .interlock-box {
+      background: var(--bg-surface-2);
+      border-left: 3px solid var(--accent-cyan);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+    .interlock-box ul { margin: 4px 0 0; padding-left: 16px; }
+    .interlock-box li { margin-bottom: 2px; }
+
+    /* Progress Bars */
+    .bar-track {
+      width: 100%;
+      height: 8px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-pill);
+      overflow: hidden;
+    }
+
+    .bar-fill {
+      height: 100%;
+      border-radius: var(--radius-pill);
+      background: var(--accent-cyan);
+      transition: width 0.35s ease;
+    }
+
+    /* Sparkline SVG */
+    .spark-wrap {
+      width: 100%;
+      height: 46px;
+      margin-top: 2px;
+    }
+    .spark-svg { width: 100%; height: 100%; display: block; overflow: visible; }
+
+    /* Tables */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    th, td {
+      padding: 9px 11px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    th {
+      background: var(--bg-surface-2);
+      color: var(--text-secondary);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      font-weight: 700;
+    }
+
+    tr:last-child td { border-bottom: none; }
+
+    /* Forms & Inputs */
+    .form-group {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .form-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .input, .select {
+      width: 100%;
+      padding: 8px 11px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      color: var(--text-primary);
+      outline: none;
+      transition: border-color 0.15s;
+    }
+
+    .input:focus, .select:focus { border-color: var(--accent-cyan); }
+    .input.invalid { border-color: var(--accent-rose); }
+    .input.valid { border-color: var(--accent-emerald); }
+
+    .hint { font-size: 11px; color: var(--text-secondary); }
+    .hint.err { color: var(--accent-rose); font-weight: 600; }
+    .hint.ok { color: var(--accent-emerald); font-weight: 600; }
+
+    .code-preview {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      word-break: break-all;
+      color: var(--accent-cyan);
+    }
+
+    .cfg-row {
+      display: grid;
+      grid-template-columns: 24px 135px minmax(0, 1fr) 120px;
+      gap: 10px;
+      align-items: center;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface-2);
+      border: 1px solid var(--border);
+    }
+    @media (max-width: 640px) {
+      .cfg-row { grid-template-columns: 24px 1fr; }
+    }
+
+    /* Inspector Log */
+    .log-list {
+      max-height: 540px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .log-item {
+      background: var(--bg-surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 10px 12px;
+      font-size: 12px;
+    }
+
+    .log-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .log-payload {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      white-space: pre-wrap;
+      word-break: break-all;
+      background: var(--bg-input);
+      padding: 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+    }
+
+    /* Modals & Toasts */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(2, 6, 23, 0.72);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+
+    .modal {
+      width: 100%;
+      max-width: 480px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-md);
+      overflow: hidden;
+    }
+
+    .modal-header {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 700;
+    }
+
+    .modal-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      max-height: 75vh;
+      overflow-y: auto;
+    }
+
+    .modal-footer {
+      padding: 12px 16px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      background: var(--bg-surface-2);
+    }
+
+    .toast-stack {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      z-index: 120;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: 380px;
+    }
+
+    .toast {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-left: 4px solid var(--accent-cyan);
+      border-radius: var(--radius-md);
+      padding: 11px 14px;
+      box-shadow: var(--shadow-md);
+      font-size: 12.5px;
+      animation: slideIn 0.2s ease;
+    }
+    .toast.ok { border-left-color: var(--accent-emerald); }
+    .toast.warn { border-left-color: var(--accent-amber); }
+    .toast.err { border-left-color: var(--accent-rose); }
+
+    @keyframes slideIn {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .divider { height: 1px; background: var(--border); margin: 4px 0; }
+    .flex-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .flex-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .mt-16 { margin-top: 16px; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <!-- ========================================================================
+       STICKY HEADER & NAVIGATION
+       ======================================================================== -->
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Water Monitor &amp; Pump Controller</div>
+          <div class="brand-sub">
+            <span id="hdrBrokerUrl" class="mono">ws://mqtt.lan:9001</span>
+            <span>&bull;</span>
+            <span id="hdrConnText">Initializing...</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="header-status-group">
+        <span class="pill" title="MQTT Broker WebSocket Connection">
+          <span id="dotBroker" class="dot connecting"></span>
+          <span id="lblBroker">MQTT</span>
+        </span>
+        <span class="pill pill-sm" title="water_monitor/node_water_monitor/esp8266">
+          <span id="dotEsp07" class="dot"></span>
+          <span>ESP-07</span>
+        </span>
+        <span class="pill pill-sm" title="water_monitor/node_water_monitor/leonardo">
+          <span id="dotLeo" class="dot"></span>
+          <span>Leonardo</span>
+        </span>
+        <span class="pill pill-sm" title="water_monitor/node_pump_controller/telemetry">
+          <span id="dotPump" class="dot"></span>
+          <span>Pump</span>
+        </span>
+      </div>
+
+      <div class="header-actions">
+        <button id="btnTheme" class="btn btn-icon" title="Toggle Dark / Light Theme" aria-label="Toggle Theme">
+          <svg id="iconSun" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+          <svg id="iconMoon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+        <button id="btnSettings" class="btn btn-sm">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          Broker
+        </button>
+      </div>
+    </div>
+
+    <nav class="tabs-bar" role="tablist">
+      <button class="tab-btn active" data-tab="overview" role="tab">Overview</button>
+      <button class="tab-btn" data-tab="sensors" role="tab">Sensors &amp; Power</button>
+      <button class="tab-btn" data-tab="controls" role="tab">Controls &amp; Config</button>
+      <button class="tab-btn" data-tab="inspector" role="tab">MQTT Inspector <span id="logCountBadge" class="badge badge-neutral mono">0</span></button>
+    </nav>
+  </header>
+
+  <!-- Mixed-Content Warning Banner (shown only on https:// with ws://) -->
+  <div id="mixedContentBanner" class="banner hidden">
+    <div class="banner-inner">
+      <div>
+        <strong>Mixed-Content Warning:</strong> This page is loaded over <code class="mono">https://</code> while MQTT is configured for insecure <code class="mono">ws://</code>. Browsers block insecure WebSockets from HTTPS pages. Open this file via <code class="mono">file://</code> or <code class="mono">http://</code> on your LAN, or switch to <code class="mono">wss://</code> in Broker Settings.
+      </div>
+      <button id="btnDismissMixed" class="btn btn-sm">Dismiss</button>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       MAIN CONTENT AREA
+       ======================================================================== -->
+  <main class="main-container">
+
+    <!-- ==================== TAB 1: OVERVIEW ==================== -->
+    <section id="tab-overview" class="tab-panel active">
+      <div class="grid grid-hero">
+        <!-- Tank Level Card -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">
+              Water Tank Level
+              <span id="badgeWatlvl" class="badge badge-wait">Waiting</span>
+            </div>
+            <span id="watlvlAge" class="card-subtitle mono">--</span>
+          </div>
+
+          <div id="probeAnomalyAlert" class="banner-inner danger hidden" style="padding:9px 12px; font-size:12px;">
+            <strong>Probe Level Null:</strong> Anomalous Non-Contiguous Wet Pattern or Probe Fault (upper probe wet above a dry lower probe, or all probes failed).
+          </div>
+
+          <div class="tank-layout">
+            <div class="tank-shell">
+              <div id="tankWaterFill" class="tank-water" style="height:0%;"></div>
+              <div class="tank-ticks">
+                <div class="tank-tick"><span>P5</span><span>100%</span></div>
+                <div class="tank-tick"><span>P4</span><span>80%</span></div>
+                <div class="tank-tick"><span>P3</span><span>60%</span></div>
+                <div class="tank-tick"><span>P2</span><span>40%</span></div>
+                <div class="tank-tick"><span>P1</span><span>20%</span></div>
+              </div>
+              <div class="tank-center-label">
+                <span id="tankPctText" class="tank-pct mono">--%</span>
+              </div>
+            </div>
+
+            <div class="mini-stat-grid">
+              <div class="mini-stat">
+                <div class="mini-stat-label">Probe Level (wlvl)</div>
+                <div id="ovWlvl" class="mini-stat-val mono">--</div>
+              </div>
+              <div class="mini-stat">
+                <div class="mini-stat-label">Ultrasonic (ulvl)</div>
+                <div id="ovUlvl" class="mini-stat-val mono">--</div>
+              </div>
+              <div class="mini-stat">
+                <div class="mini-stat-label">Air-Gap Distance</div>
+                <div id="ovMm" class="mini-stat-val mono">-- mm</div>
+              </div>
+              <div class="mini-stat">
+                <div class="mini-stat-label">Pump Arbitrated</div>
+                <div id="ovPumpLvl" class="mini-stat-val mono">--</div>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="flex-between" style="font-size:11px; color:var(--text-secondary); margin-bottom:2px;">
+              <span>Tank Level Trend (last 90 samples)</span>
+              <span id="ovWatlvlEp" class="mono">Clock: --</span>
+            </div>
+            <div class="spark-wrap"><svg id="sparkTank" class="spark-svg" viewBox="0 0 300 46" preserveAspectRatio="none"></svg></div>
+          </div>
+        </div>
+
+        <!-- Pump Controller Card -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">
+              Pump Controller (ESP-12F)
+              <span id="badgePump" class="badge badge-wait">Waiting</span>
+            </div>
+            <span id="pumpAge" class="card-subtitle mono">--</span>
+          </div>
+
+          <div id="pumpFaultAlert" class="banner-inner danger hidden" style="padding:9px 12px; font-size:12px;">
+            <strong id="pumpFaultTitle">SAFETY LOCKOUT:</strong>
+            <span id="pumpFaultDetail">Hold physical START + STOP buttons for 3 s to acknowledge.</span>
+          </div>
+
+          <div class="pump-status-box">
+            <div class="relay-indicator">
+              <div id="pumpRelayLamp" class="relay-lamp"></div>
+              <div>
+                <div style="font-size:11px; color:var(--text-secondary); font-weight:600;">DC SSR (GPIO5)</div>
+                <div id="pumpRelayText" class="mono" style="font-size:18px; font-weight:800;">--</div>
+                <div id="pumpReasonText" class="hint mono">Reason: -- &bull; Run: --</div>
+              </div>
+            </div>
+            <div class="flex-row" style="flex-wrap:wrap;">
+              <span id="pumpModeBadge" class="badge badge-neutral">MODE: --</span>
+              <span id="pumpSrcBadge" class="badge badge-neutral">SRC: --</span>
+              <span id="pumpEspnowBadge" class="badge badge-neutral">ESP-NOW: --</span>
+            </div>
+          </div>
+
+          <div class="pump-actions" style="grid-template-columns: 1fr 1fr;">
+            <button id="btnPumpOn" class="btn btn-emerald" data-pump-cmd="pump_on">MANUAL START</button>
+            <button id="btnPumpOff" class="btn btn-rose" data-pump-cmd="pump_off">STOP PUMP</button>
+          </div>
+          <div id="pumpModeHint" class="hint mono" style="margin-top:-4px;">
+            Physical A0 switch sets AUTO/MANUAL (MQTT mode changes disabled).
+          </div>
+
+          <div class="interlock-box">
+            <strong>Firmware Safety Interlocks (<code class="mono">pump_ctrl.cpp</code>):</strong>
+            <ul>
+              <li><strong>Auto (<span class="mono">A0</span> LOW):</strong> 07:00 IST daily fill (<span class="mono">lvl &le; 4</span> &rarr; <span class="mono">5</span>), Auto ON <span class="mono">lvl == 0</span>, Stop <span class="mono">lvl &ge; 5</span>, Link-loss &gt; 20 s &rarr; OFF</li>
+              <li><strong>Manual (<span class="mono">A0</span> HIGH):</strong> Explicit START/STOP only (3 s button or MQTT); ignores <span class="mono">0/5</span> levels &amp; 07:00 schedule</li>
+              <li><strong>Always-Active Lockout:</strong> 30 min max-run &amp; 5 min fill-check (<span class="mono">lvl &ge; 2</span>) latch a 3 h fault (hold START+STOP 3 s to clear)</li>
+            </ul>
+          </div>
+
+          <div class="flex-between">
+            <span class="hint mono">Seq: <strong id="ovPumpSeq">--</strong> &bull; RSSI: <strong id="ovPumpRssi">--</strong> &bull; Up: <strong id="ovPumpUp">--</strong></span>
+            <button id="btnQuickRebootPump" class="btn btn-sm btn-rose">Reboot ESP-12F</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- KPI Cards Row -->
+      <div class="grid grid-4 mt-16">
+        <!-- TDS -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Water TDS</div>
+            <span class="badge badge-cyan">ppm</span>
+          </div>
+          <div>
+            <span id="kpiTds" class="kpi-value mono">--</span><span class="kpi-unit">ppm</span>
+          </div>
+          <div id="kpiTdsTuple" class="tuple-row mono">Avg -- &bull; Min -- &bull; Max --</div>
+          <div class="spark-wrap"><svg id="sparkTds" class="spark-svg" viewBox="0 0 240 46" preserveAspectRatio="none"></svg></div>
+        </div>
+
+        <!-- Water Temperature -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Water Temp (DS18B20)</div>
+            <span class="badge badge-blue">Primary</span>
+          </div>
+          <div>
+            <span id="kpiWaterT" class="kpi-value mono">--</span><span class="kpi-unit">&deg;C</span>
+          </div>
+          <div id="kpiWaterTTuple" class="tuple-row mono">Avg -- &bull; Min -- &bull; Max --</div>
+          <div class="spark-wrap"><svg id="sparkWaterT" class="spark-svg" viewBox="0 0 240 46" preserveAspectRatio="none"></svg></div>
+        </div>
+
+        <!-- Ambient SHT40 -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Ambient (SHT40)</div>
+            <span id="kpiDewBadge" class="badge badge-neutral mono">Dew --</span>
+          </div>
+          <div class="flex-between">
+            <div><span id="kpiAmbT" class="kpi-value mono">--</span><span class="kpi-unit">&deg;C</span></div>
+            <div><span id="kpiAmbRh" class="kpi-value mono" style="font-size:22px;">--</span><span class="kpi-unit">%RH</span></div>
+          </div>
+          <div id="kpiAmbNote" class="tuple-row mono">T Avg -- &bull; RH Avg --</div>
+          <div class="spark-wrap"><svg id="sparkAmb" class="spark-svg" viewBox="0 0 240 46" preserveAspectRatio="none"></svg></div>
+        </div>
+
+        <!-- Barometer & Rain -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Barometer &amp; Rain</div>
+            <span id="kpiRainBadge" class="badge badge-neutral">Rain: --</span>
+          </div>
+          <div>
+            <span id="kpiPress" class="kpi-value mono">--</span><span class="kpi-unit">hPa</span>
+          </div>
+          <div id="kpiPressTuple" class="tuple-row mono">Alt -- m &bull; BMP T -- &deg;C</div>
+          <div class="spark-wrap"><svg id="sparkPress" class="spark-svg" viewBox="0 0 240 46" preserveAspectRatio="none"></svg></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: SENSORS & POWER ==================== -->
+    <section id="tab-sensors" class="tab-panel">
+      <!-- Graphite Probes & Adjacent Resistance -->
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Graphite Probes (P0&ndash;P1 .. P0&ndash;P5)</div>
+            <span class="card-subtitle">1023 = dry/open &bull; P0&ndash;P1 drives TDS</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Channel</th>
+                  <th>ADC</th>
+                  <th>Voltage</th>
+                  <th>Resistance</th>
+                  <th>Wetness</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyProbes" class="mono">
+                <tr><td colspan="5" style="text-align:center; color:var(--text-secondary);">Waiting for Leonardo telemetry...</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="divider"></div>
+          <div class="card-subtitle" style="font-weight:600;">Adjacent Inter-Probe Resistance (<code class="mono">probes.ra</code>)</div>
+          <div class="grid grid-4" style="gap:8px;">
+            <div class="mini-stat"><div class="mini-stat-label">P1&ndash;P2</div><div id="ra0" class="mini-stat-val mono">-- &Omega;</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">P2&ndash;P3</div><div id="ra1" class="mini-stat-val mono">-- &Omega;</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">P3&ndash;P4</div><div id="ra2" class="mini-stat-val mono">-- &Omega;</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">P4&ndash;P5</div><div id="ra3" class="mini-stat-val mono">-- &Omega;</div></div>
+          </div>
+        </div>
+
+        <!-- DS18B20 1-Wire Bus -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">DS18B20 1-Wire Temperature Bus</div>
+            <span id="dsCountBadge" class="badge badge-neutral">0 sensors</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Sensor / ROM</th>
+                  <th>Live</th>
+                  <th>24h Avg / Min / Max</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyDs18b20" class="mono">
+                <tr><td colspan="4" style="text-align:center; color:var(--text-secondary);">Waiting for Leonardo telemetry...</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="hint">Dynamic ROM keys (16-hex, family <code class="mono">28</code>) appear automatically when plugged in and evict after 2 clean scans when unplugged.</div>
+        </div>
+      </div>
+
+      <!-- INA3221 Power & Ultrasonic/Rain -->
+      <div class="grid grid-2 mt-16">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">INA3221 3-Rail Power Monitor</div>
+            <span class="card-subtitle">0.100 &Omega; shunt &bull; Signed current/power</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Rail</th>
+                  <th>Bus (V)</th>
+                  <th>Current (mA)</th>
+                  <th>Power (W)</th>
+                  <th>Shunt (mV)</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyIna" class="mono">
+                <tr><td>24V</td><td colspan="4" style="color:var(--text-secondary);">--</td></tr>
+                <tr><td>5V</td><td colspan="4" style="color:var(--text-secondary);">--</td></tr>
+                <tr><td>3.3V</td><td colspan="4" style="color:var(--text-secondary);">--</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Ultrasonic &amp; Rain Plate</div>
+            <span class="card-subtitle">A02YYUW / AJ-SR04M &amp; AO (D12/A11)</span>
+          </div>
+          <div class="grid grid-2" style="gap:10px;">
+            <div class="mini-stat">
+              <div class="mini-stat-label">Ultrasonic Distance</div>
+              <div id="sensUsonicLive" class="mini-stat-val mono">-- mm</div>
+              <div id="sensUsonicTuple" class="hint mono" style="margin-top:4px;">Avg -- &bull; Min -- &bull; Max --</div>
+            </div>
+            <div class="mini-stat">
+              <div class="mini-stat-label">Rain Plate (AO)</div>
+              <div id="sensRainLive" class="mini-stat-val mono">-- ADC / -- V</div>
+              <div class="bar-track" style="margin-top:6px;"><div id="sensRainBar" class="bar-fill" style="width:0%; background:var(--accent-blue);"></div></div>
+              <div id="sensRainLabel" class="hint" style="margin-top:3px;">Dry &approx; 1023 (5.0V)</div>
+            </div>
+          </div>
+          <div>
+            <div class="hint" style="margin-bottom:2px;">Ultrasonic Distance Trend (mm)</div>
+            <div class="spark-wrap"><svg id="sparkUsonic" class="spark-svg" viewBox="0 0 300 46" preserveAspectRatio="none"></svg></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Node Health Cards (3 nodes) -->
+      <div class="grid grid-3 mt-16">
+        <!-- ESP-07 -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">ESP-07 Bridge Health</div>
+            <span id="badgeEsp07" class="badge badge-wait">Waiting</span>
+          </div>
+          <div class="mini-stat-grid">
+            <div class="mini-stat"><div class="mini-stat-label">Host / IP</div><div id="espHostIp" class="hint mono" style="color:var(--text-primary); font-weight:600; margin-top:3px;">--</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Wi-Fi RSSI</div><div id="espRssi" class="mini-stat-val mono">-- dBm</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Uptime</div><div id="espUp" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">ESP-NOW Link</div><div id="espLink" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
+          </div>
+          <div>
+            <div class="flex-between hint mono"><span>DRAM (81,920 B)</span><span id="espMemText">--</span></div>
+            <div class="bar-track" style="margin-top:4px;"><div id="espMemBar" class="bar-fill" style="width:0%;"></div></div>
+          </div>
+          <div id="espEpText" class="hint mono">Clock: --</div>
+        </div>
+
+        <!-- Leonardo -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Arduino Leonardo (ATmega32U4)</div>
+            <span id="badgeLeo" class="badge badge-wait">Waiting</span>
+          </div>
+          <div class="mini-stat-grid">
+            <div class="mini-stat"><div class="mini-stat-label">CPU Die Temp</div><div id="leoCpu" class="mini-stat-val mono">-- &deg;C</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Uptime</div><div id="leoUp" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">7d Reboot In</div><div id="leoRbt" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Clock (ep)</div><div id="leoEp" class="hint mono" style="color:var(--text-primary); font-weight:600; margin-top:3px;">--</div></div>
+          </div>
+          <div>
+            <div class="flex-between hint mono"><span>SRAM (2,560 B)</span><span id="leoMemText">--</span></div>
+            <div class="bar-track" style="margin-top:4px;"><div id="leoMemBar" class="bar-fill" style="width:0%; background:var(--accent-violet);"></div></div>
+          </div>
+          <div id="leoCpuTuple" class="hint mono">CPU 24h: --</div>
+        </div>
+
+        <!-- Pump ESP-12F -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Pump Controller (ESP-12F)</div>
+            <span id="badgePump2" class="badge badge-wait">Waiting</span>
+          </div>
+          <div class="mini-stat-grid">
+            <div class="mini-stat"><div class="mini-stat-label">Host / IP / MAC</div><div id="pumpHostIp" class="hint mono" style="color:var(--text-primary); font-weight:600; margin-top:3px;">--</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Wi-Fi RSSI / ADC</div><div id="pumpRssi2" class="mini-stat-val mono">-- dBm</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">RX (MQTT / EN / ACK)</div><div id="pumpRx" class="mini-stat-val mono" style="font-size:14px;">-- / -- / --</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Dup / Stale / Drop</div><div id="pumpDrops" class="mini-stat-val mono" style="font-size:14px;">-- / -- / --</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Schedule Day / Rec</div><div id="pumpSched" class="mini-stat-val mono" style="font-size:14px;">-- / --</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Faults / Lockout</div><div id="pumpFaultStat" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
+          </div>
+          <div>
+            <div class="flex-between hint mono"><span>DRAM Heap (81,920 B)</span><span id="pumpMemText">--</span></div>
+            <div class="bar-track" style="margin-top:4px;"><div id="pumpMemBar" class="bar-fill" style="width:0%; background:var(--accent-emerald);"></div></div>
+          </div>
+          <div id="pumpPubInfo" class="hint mono">Pub OK: -- &bull; Up: -- &bull; Clock: --</div>
+        </div>
+      </div>
+
+      <!-- ESP-12F INA3221 & Events Row -->
+      <div class="grid grid-2 mt-16">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">ESP-12F INA3221 3-Rail Power</div>
+            <span id="pumpInaBadge" class="badge badge-neutral">Waiting</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Rail</th>
+                  <th>Bus (V)</th>
+                  <th>Current (mA)</th>
+                  <th>Power (W)</th>
+                  <th>Shunt (mV)</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyPumpIna" class="mono">
+                <tr><td>24V</td><td colspan="4" style="color:var(--text-secondary);">--</td></tr>
+                <tr><td>5V</td><td colspan="4" style="color:var(--text-secondary);">--</td></tr>
+                <tr><td>3.3V</td><td colspan="4" style="color:var(--text-secondary);">--</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Pump Controller Events (<code class="mono">/events</code>)</div>
+            <span id="pumpEvtCount" class="badge badge-neutral mono">0</span>
+          </div>
+          <div id="pumpEvtList" class="log-list" style="max-height:190px; min-height:110px;">
+            <div class="hint" style="padding:12px; text-align:center;">No pump events received yet...</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: CONTROLS & CONFIG ==================== -->
+    <section id="tab-controls" class="tab-panel">
+      <div class="grid grid-2">
+        <!-- 1-Point TDS Calibration -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">1-Point TDS Calibration (<code class="mono">tds_cal</code>)</div>
+            <span class="badge badge-cyan">22&ndash;128 B</span>
+          </div>
+          <div class="interlock-box">
+            Live Preconditions: <span class="mono">probes.r[0] = <strong id="calLiveR0">--</strong> &Omega;</span> (need 40&ndash;15000 &Omega;) &nbsp;|&nbsp; <span class="mono">ds18b20.water.t = <strong id="calLiveT">--</strong> &deg;C</span>
+          </div>
+          <div class="grid grid-2" style="gap:10px;">
+            <div class="form-group">
+              <label class="form-label" for="inTdsPpm">Target PPM (0 = disable TDS)</label>
+              <input id="inTdsPpm" class="input mono" type="number" min="0" max="9999" step="1" value="500" />
+              <span id="errTdsPpm" class="hint">Integer 0..9999</span>
+            </div>
+            <div class="form-group">
+              <label class="form-label">
+                <span><input id="chkTdsTemp" type="checkbox" /> Override Temp (&deg;C)</span>
+              </label>
+              <input id="inTdsTemp" class="input mono" type="number" min="0" max="60" step="0.01" value="25.00" disabled />
+              <span id="errTdsTemp" class="hint">Optional 0..60.00 &deg;C</span>
+            </div>
+          </div>
+          <div id="prevTdsCal" class="code-preview">{"cmd":"tds_cal","ppm":500}</div>
+          <div class="flex-between">
+            <span id="tdsCalWarn" class="hint"></span>
+            <button id="btnSendTdsCal" class="btn btn-primary">Publish tds_cal</button>
+          </div>
+        </div>
+
+        <!-- DS18B20 Water ROM (wrom) -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">DS18B20 Water Probe ROM (<code class="mono">wrom</code>)</div>
+            <span class="badge badge-cyan">CRC-8 0x8C</span>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="inWrom">
+              <span>16-Hex ROM (family 28) or "default"</span>
+              <span id="wromBadge" class="badge badge-neutral">--</span>
+            </label>
+            <input id="inWrom" class="input mono" type="text" placeholder="2814552a190100aa or default" autocomplete="off" />
+            <span id="errWrom" class="hint">Verified client-side with Maxim/Dallas reflected CRC-8 (poly 0x8C, init 0x00).</span>
+          </div>
+          <div id="prevWrom" class="code-preview">{"cmd":"wrom","rom":"default"}</div>
+          <div class="flex-between">
+            <button id="btnWromDefault" class="btn btn-sm">Restore Default (280000000000008c)</button>
+            <button id="btnSendWrom" class="btn btn-primary" disabled>Publish wrom</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Atomic Runtime Config Patch (cfg) -->
+      <div class="card mt-16">
+        <div class="card-header">
+          <div class="card-title">Atomic Runtime Config Patch (<code class="mono">cfg</code>)</div>
+          <div class="flex-row">
+            <button id="btnDisableUsonic" class="btn btn-sm">Disable Ultrasonic Level (0 / 0)</button>
+            <span id="cfgByteBadge" class="badge badge-cyan mono">0 / 192 B</span>
+          </div>
+        </div>
+        <div class="hint">Select one or more parameters to include in the atomic EEPROM patch. Omitted fields retain their current device values.</div>
+
+        <div class="grid grid-2" style="gap:10px;">
+          <div class="cfg-row">
+            <input type="checkbox" class="cfg-chk" data-key="k25" />
+            <label class="mono" style="font-weight:600;">k25</label>
+            <input id="cfg_k25" class="input mono" type="number" min="0" max="50000000" step="1" value="225660" />
+            <span class="hint">0..50M (0=off)</span>
+          </div>
+          <div class="cfg-row">
+            <input type="checkbox" class="cfg-chk" data-key="alpha" />
+            <label class="mono" style="font-weight:600;">alpha (%/&deg;C)</label>
+            <input id="cfg_alpha" class="input mono" type="number" min="0" max="5" step="0.1" value="2.0" />
+            <span id="cfg_alpha_wire" class="hint mono">wire: 20</span>
+          </div>
+          <div class="cfg-row">
+            <input type="checkbox" class="cfg-chk" data-key="r_lead" />
+            <label class="mono" style="font-weight:600;">r_lead (&Omega;)</label>
+            <input id="cfg_r_lead" class="input mono" type="number" min="0" max="500" step="1" value="0" />
+            <span class="hint">0..500 &Omega;</span>
+          </div>
+          <div class="cfg-row">
+            <input type="checkbox" class="cfg-chk" data-key="wet" />
+            <label class="mono" style="font-weight:600;">wet_on / off</label>
+            <div class="flex-row" style="flex-wrap:nowrap;">
+              <input id="cfg_wet_on" class="input mono" type="number" min="1" max="1022" value="820" title="wet_on (1..1022)" />
+              <input id="cfg_wet_off" class="input mono" type="number" min="2" max="1023" value="880" title="wet_off (2..1023)" />
+            </div>
+            <span class="hint">on &lt; off</span>
+          </div>
+          <div class="cfg-row" style="grid-column: 1 / -1;">
+            <input type="checkbox" class="cfg-chk" data-key="usonic" />
+            <label class="mono" style="font-weight:600;">u_empty / u_full</label>
+            <div class="flex-row" style="flex-wrap:nowrap;">
+              <input id="cfg_u_empty" class="input mono" type="number" min="0" max="4500" value="0" placeholder="u_empty (mm)" />
+              <input id="cfg_u_full" class="input mono" type="number" min="0" max="4499" value="0" placeholder="u_full (mm)" />
+            </div>
+            <span class="hint">Both 0 OR 1&le;full&lt;empty&le;4500</span>
+          </div>
+        </div>
+
+        <div id="cfgError" class="hint err hidden"></div>
+        <div id="prevCfg" class="code-preview">Select at least one parameter above...</div>
+        <div class="flex-between">
+          <span class="hint">Published to <code class="mono">water_monitor/node_water_monitor/cmd</code> with QoS 0, retain: false</span>
+          <button id="btnSendCfg" class="btn btn-primary" disabled>Publish cfg Patch</button>
+        </div>
+      </div>
+
+      <!-- Guarded Maintenance Actions -->
+      <div class="card mt-16">
+        <div class="card-header">
+          <div class="card-title">Maintenance &amp; Reset Actions (Confirmation Required)</div>
+        </div>
+        <div class="flex-row">
+          <button id="btnTdsReset" class="btn btn-amber">Factory Reset ESP-07 Config (tds_reset)</button>
+          <button id="btnRebootLeo" class="btn btn-rose">Reboot Water Monitor (Leonardo)</button>
+          <button id="btnRebootPump" class="btn btn-rose">Reboot Pump Controller (ESP-12F)</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: MQTT INSPECTOR ==================== -->
+    <section id="tab-inspector" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Live MQTT Message Inspector</div>
+          <div class="flex-row">
+            <select id="logFilter" class="select" style="width:auto; min-width:200px;">
+              <option value="all">All Topics</option>
+              <option value="water_monitor/node_water_monitor/watlvl">.../watlvl</option>
+              <option value="water_monitor/node_water_monitor/leonardo">.../leonardo</option>
+              <option value="water_monitor/node_water_monitor/esp8266">.../esp8266</option>
+              <option value="water_monitor/node_pump_controller/telemetry">.../telemetry</option>
+              <option value="water_monitor/node_pump_controller/events">.../events</option>
+              <option value="water_monitor/node_pump_controller/mac">.../mac</option>
+              <option value="cmd">Outgoing Commands (/cmd)</option>
+            </select>
+            <button id="btnLogPause" class="btn btn-sm">Pause</button>
+            <button id="btnLogClear" class="btn btn-sm">Clear</button>
+          </div>
+        </div>
+        <div id="logList" class="log-list">
+          <div class="hint" style="padding:16px; text-align:center;">Waiting for MQTT traffic...</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ========================================================================
+       BROKER SETTINGS MODAL
+       ======================================================================== -->
+  <div id="modalSettings" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-header">
+        <span>MQTT Broker Settings (WebSockets)</span>
+        <button class="btn btn-sm" data-close-modal="modalSettings">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label class="form-label" for="setHosts">Failover Hosts (comma-separated, tried in order)</label>
+          <input id="setHosts" class="input mono" type="text" />
+        </div>
+        <div class="grid grid-3" style="gap:10px;">
+          <div class="form-group">
+            <label class="form-label" for="setProto">Protocol</label>
+            <select id="setProto" class="select mono">
+              <option value="ws">ws://</option>
+              <option value="wss">wss://</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="setPort">Port</label>
+            <input id="setPort" class="input mono" type="number" min="1" max="65535" />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="setKeepalive">Keepalive (s)</label>
+            <input id="setKeepalive" class="input mono" type="number" min="15" max="60" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="setPath">WebSocket Path (blank default, or /mqtt)</label>
+          <input id="setPath" class="input mono" type="text" placeholder="" />
+        </div>
+        <div class="grid grid-2" style="gap:10px;">
+          <div class="form-group">
+            <label class="form-label" for="setUser">Username</label>
+            <input id="setUser" class="input mono" type="text" autocomplete="off" />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="setPass">Password</label>
+            <input id="setPass" class="input mono" type="password" autocomplete="off" />
+          </div>
+        </div>
+        <div class="hint">Settings are saved locally in <code class="mono">localStorage</code>.</div>
+      </div>
+      <div class="modal-footer">
+        <button id="btnResetSettings" class="btn btn-sm">Defaults</button>
+        <button class="btn btn-sm" data-close-modal="modalSettings">Cancel</button>
+        <button id="btnSaveSettings" class="btn btn-sm btn-primary">Save &amp; Reconnect</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       CONFIRMATION MODAL (No browser confirm() used)
+       ======================================================================== -->
+  <div id="modalConfirm" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-header">
+        <span id="confirmTitle">Confirm Action</span>
+        <button class="btn btn-sm" data-close-modal="modalConfirm">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="confirmBody" style="font-size:13px; line-height:1.5;"></div>
+        <div id="confirmPayload" class="code-preview"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-sm" data-close-modal="modalConfirm">Cancel</button>
+        <button id="btnConfirmOk" class="btn btn-sm btn-rose">Confirm &amp; Publish</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notifications -->
+  <div id="toastStack" class="toast-stack"></div>
+
+  <!-- ========================================================================
+       APPLICATION SCRIPT (100% SELF-CONTAINED, ZERO EXTERNAL LIBRARIES)
+       ======================================================================== -->
+  <script>
+    (() => {
+      "use strict";
+
+      /* ======================================================================
+         1. CONSTANTS & DEFAULT CONFIGURATION
+         ====================================================================== */
+      const TOPICS = {
+        SUB_ALL: "water_monitor/#",
+        ESP8266: "water_monitor/node_water_monitor/esp8266",
+        WATLWL: "water_monitor/node_water_monitor/watlvl",
+        LEONARDO: "water_monitor/node_water_monitor/leonardo",
+        WATER_CMD: "water_monitor/node_water_monitor/cmd",
+        PUMP_TEL: "water_monitor/node_pump_controller/telemetry",
+        PUMP_EVT: "water_monitor/node_pump_controller/events",
+        PUMP_MAC: "water_monitor/node_pump_controller/mac",
+        PUMP_CMD: "water_monitor/node_pump_controller/cmd"
+      };
+
+      const DEFAULT_SETTINGS = {
+        hosts: ["mqtt.lan", "mqtt.local", "192.168.1.1"],
+        protocol: "ws",
+        port: 9001,
+        path: "",
+        keepalive: 25,
+        username: "YOUR_USER",
+        password: "YOUR_PASSWORD"
+      };
+
+      const STORAGE_KEY_SETTINGS = "wm_mqtt_settings_v1";
+      const STORAGE_KEY_THEME = "wm_theme_v1";
+      const MAX_SPARK_POINTS = 90;
+      const MAX_LOG_ITEMS = 120;
+
+      const textEnc = new TextEncoder();
+      const textDec = new TextDecoder("utf-8");
+
+      /* ======================================================================
+         2. UTILITY FUNCTIONS & CRC-8 VALIDATOR
+         ====================================================================== */
+      function $(id) { return document.getElementById(id); }
+
+      function utf8ByteLength(str) {
+        return textEnc.encode(str).length;
+      }
+
+      function crc8Maxim(bytes, len = bytes.length) {
+        let crc = 0;
+        for (let i = 0; i < len; i++) {
+          let cur = bytes[i] ?? 0;
+          for (let b = 0; b < 8; b++) {
+            const mix = (crc ^ cur) & 0x01;
+            crc >>= 1;
+            if (mix !== 0) crc ^= 0x8c;
+            cur >>= 1;
+          }
+        }
+        return crc;
+      }
+
+      function isValidDs18b20Rom(hex16) {
+        const s = String(hex16).trim().toLowerCase();
+        if (!/^[0-9a-f]{16}$/.test(s)) return false;
+        const bytes = new Uint8Array(8);
+        for (let i = 0; i < 8; i++) bytes[i] = Number.parseInt(s.slice(i * 2, i * 2 + 2), 16);
+        return bytes[0] === 0x28 && crc8Maxim(bytes, 7) === bytes[7];
+      }
+
+      function fmtNum(v, dec = 1) {
+        return (typeof v === "number" && Number.isFinite(v)) ? v.toFixed(dec) : "--";
+      }
+
+      function fmtInt(v) {
+        return (typeof v === "number" && Number.isFinite(v)) ? String(Math.round(v)) : "--";
+      }
+
+      function fmtUptime(sec) {
+        if (typeof sec !== "number" || !Number.isFinite(sec) || sec < 0) return "--";
+        const d = Math.floor(sec / 86400);
+        const h = Math.floor((sec % 86400) / 3600);
+        const m = Math.floor((sec % 3600) / 60);
+        const s = Math.floor(sec % 60);
+        if (d > 0) return `${d}d ${h}h ${m}m`;
+        if (h > 0) return `${h}h ${m}m ${s}s`;
+        return `${m}m ${s}s`;
+      }
+
+      function fmtEpoch(ep) {
+        if (typeof ep !== "number" || !Number.isFinite(ep) || ep < 1700000000) return "SNTP Unsynced";
+        return new Date(ep * 1000).toLocaleTimeString([], { hour12: false });
+      }
+
+      function magnusDewPoint(tC, rh) {
+        if (typeof tC !== "number" || typeof rh !== "number" || rh <= 0 || rh > 100) return null;
+        const a = 17.625, b = 243.04;
+        const gamma = Math.log(rh / 100) + (a * tC) / (b + tC);
+        return (b * gamma) / (a - gamma);
+      }
+
+      function escapeHtml(str) {
+        return String(str).replace(/[&<>"']/g, ch => ({
+          "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+        }[ch]));
+      }
+
+      function showToast(msg, type = "info") {
+        const stack = $("toastStack");
+        const el = document.createElement("div");
+        el.className = `toast ${type}`;
+        el.textContent = msg;
+        stack.appendChild(el);
+        setTimeout(() => {
+          el.style.opacity = "0";
+          el.style.transition = "opacity 0.25s";
+          setTimeout(() => el.remove(), 260);
+        }, 4200);
+      }
+
+      function copyText(text) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand("copy");
+          showToast("Copied JSON to clipboard", "ok");
+        } catch {
+          showToast("Copy failed", "err");
+        }
+        ta.remove();
+      }
+
+      /* ======================================================================
+         3. NATIVE MQTT 3.1.1 OVER WEBSOCKETS CLIENT (ZERO DEPENDENCIES)
+         ====================================================================== */
+      class NativeMqttClient {
+        constructor(callbacks) {
+          this.cb = callbacks;
+          this.ws = null;
+          this.rxBuf = new Uint8Array(0);
+          this.packetId = 1;
+          this.connected = false;
+          this.pingTimer = null;
+          this.pingTimeout = null;
+          this.connectTimer = null;
+          this.reconnectTimer = null;
+          this.hostIndex = 0;
+          this.cycleBackoffMs = 3000;
+          this.manualClose = false;
+          this.settings = loadSettings();
+        }
+
+        buildUrl(host) {
+          const proto = this.settings.protocol === "wss" ? "wss" : "ws";
+          const port = this.settings.port || 9001;
+          let path = (this.settings.path || "").trim();
+          if (path && !path.startsWith("/")) path = "/" + path;
+          return `${proto}://${host}:${port}${path}`;
+        }
+
+        start() {
+          this.manualClose = false;
+          this.hostIndex = 0;
+          this.cycleBackoffMs = 3000;
+          this._connectNext();
+        }
+
+        updateSettings(newSettings) {
+          this.settings = newSettings;
+          this.disconnect(true);
+          this.start();
+        }
+
+        disconnect(silent = false) {
+          this.manualClose = true;
+          this._clearTimers();
+          if (this.ws) {
+            try {
+              if (this.ws.readyState === WebSocket.OPEN && this.connected) {
+                this.ws.send(new Uint8Array([0xe0, 0x00])); // DISCONNECT
+              }
+              this.ws.onopen = this.ws.onmessage = this.ws.onerror = this.ws.onclose = null;
+              this.ws.close();
+            } catch (_) {}
+            this.ws = null;
+          }
+          this.connected = false;
+          if (!silent) this.cb.onStatus("disconnected", "Disconnected", "");
+        }
+
+        _clearTimers() {
+          clearInterval(this.pingTimer); this.pingTimer = null;
+          clearTimeout(this.pingTimeout); this.pingTimeout = null;
+          clearTimeout(this.connectTimer); this.connectTimer = null;
+          clearTimeout(this.reconnectTimer); this.reconnectTimer = null;
+        }
+
+        _connectNext() {
+          if (this.manualClose) return;
+          this._clearTimers();
+          const hosts = this.settings.hosts.length ? this.settings.hosts : DEFAULT_SETTINGS.hosts;
+          const host = hosts[this.hostIndex % hosts.length];
+          const url = this.buildUrl(host);
+
+          this.rxBuf = new Uint8Array(0);
+          this.connected = false;
+          this.cb.onStatus("connecting", `Connecting to ${host}...`, url);
+
+          try {
+            this.ws = new WebSocket(url, "mqtt");
+            this.ws.binaryType = "arraybuffer";
+          } catch (err) {
+            this._handleFailure(`WS init error: ${err.message}`);
+            return;
+          }
+
+          this.connectTimer = setTimeout(() => {
+            if (!this.connected) {
+              this._teardownSocket();
+              this._handleFailure(`Timeout (4s) on ${host}`);
+            }
+          }, 4000);
+
+          this.ws.onopen = () => {
+            this._sendConnect();
+          };
+
+          this.ws.onmessage = (ev) => {
+            if (!(ev.data instanceof ArrayBuffer)) return;
+            const chunk = new Uint8Array(ev.data);
+            this._appendBuffer(chunk);
+            this._processBuffer();
+          };
+
+          this.ws.onerror = () => {
+            // onclose will follow and trigger failover
+          };
+
+          this.ws.onclose = () => {
+            if (this.manualClose) return;
+            const wasConn = this.connected;
+            this.connected = false;
+            this._clearTimers();
+            if (wasConn) {
+              this.cb.onStatus("disconnected", `Lost connection to ${host}`, url);
+              this.hostIndex = 0;
+              this.reconnectTimer = setTimeout(() => this._connectNext(), 2000);
+            } else {
+              this._handleFailure(`Failed on ${host}`);
+            }
+          };
+        }
+
+        _teardownSocket() {
+          if (this.ws) {
+            try {
+              this.ws.onopen = this.ws.onmessage = this.ws.onerror = this.ws.onclose = null;
+              this.ws.close();
+            } catch (_) {}
+            this.ws = null;
+          }
+        }
+
+        _handleFailure(reason) {
+          this._clearTimers();
+          const hosts = this.settings.hosts.length ? this.settings.hosts : DEFAULT_SETTINGS.hosts;
+          this.hostIndex++;
+          if (this.hostIndex < hosts.length) {
+            this.cb.onStatus("connecting", `${reason} — trying next...`, this.buildUrl(hosts[this.hostIndex]));
+            this.reconnectTimer = setTimeout(() => this._connectNext(), 350);
+          } else {
+            this.hostIndex = 0;
+            const waitSec = Math.round(this.cycleBackoffMs / 1000);
+            this.cb.onStatus("disconnected", `All brokers unreachable. Retrying in ${waitSec}s...`, this.buildUrl(hosts[0]));
+            this.reconnectTimer = setTimeout(() => {
+              this.cycleBackoffMs = Math.min(10000, this.cycleBackoffMs + 3000);
+              this._connectNext();
+            }, this.cycleBackoffMs);
+          }
+        }
+
+        _encodeRemLen(len) {
+          const out = [];
+          do {
+            let byte = len % 128;
+            len = Math.floor(len / 128);
+            if (len > 0) byte |= 0x80;
+            out.push(byte);
+          } while (len > 0);
+          return out;
+        }
+
+        _encodeString(str) {
+          const b = textEnc.encode(str);
+          const out = new Uint8Array(2 + b.length);
+          out[0] = (b.length >> 8) & 0xff;
+          out[1] = b.length & 0xff;
+          out.set(b, 2);
+          return out;
+        }
+
+        _concat(arrays) {
+          let total = 0;
+          for (const a of arrays) total += a.length;
+          const res = new Uint8Array(total);
+          let off = 0;
+          for (const a of arrays) { res.set(a, off); off += a.length; }
+          return res;
+        }
+
+        _sendConnect() {
+          const randHex = Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, "0");
+          const clientId = `wm_dash_${randHex}`;
+          const keepalive = Math.max(15, Math.min(60, Number(this.settings.keepalive) || 25));
+          const user = this.settings.username || "";
+          const pass = this.settings.password || "";
+
+          let flags = 0x02; // cleanSession = true
+          if (user.length > 0) flags |= 0x80;
+          if (pass.length > 0) flags |= 0x40;
+
+          const varHeader = new Uint8Array([
+            0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, // "MQTT"
+            0x04, // Protocol level 4 (3.1.1)
+            flags,
+            (keepalive >> 8) & 0xff,
+            keepalive & 0xff
+          ]);
+
+          const parts = [varHeader, this._encodeString(clientId)];
+          if (user.length > 0) parts.push(this._encodeString(user));
+          if (pass.length > 0) parts.push(this._encodeString(pass));
+
+          const body = this._concat(parts);
+          const rem = new Uint8Array(this._encodeRemLen(body.length));
+          const pkt = this._concat([new Uint8Array([0x10]), rem, body]);
+          this.ws.send(pkt);
+        }
+
+        subscribe(topic) {
+          if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+          const pid = this.packetId = (this.packetId % 65535) + 1;
+          const varHeader = new Uint8Array([(pid >> 8) & 0xff, pid & 0xff]);
+          const topicBytes = this._encodeString(topic);
+          const qosByte = new Uint8Array([0x00]); // QoS 0
+          const body = this._concat([varHeader, topicBytes, qosByte]);
+          const rem = new Uint8Array(this._encodeRemLen(body.length));
+          const pkt = this._concat([new Uint8Array([0x82]), rem, body]);
+          this.ws.send(pkt);
+        }
+
+        publish(topic, payloadStr) {
+          if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.connected) {
+            return false;
+          }
+          // ALWAYS QoS 0, retain = false => fixed header 0x30
+          const topicBytes = this._encodeString(topic);
+          const payloadBytes = textEnc.encode(payloadStr);
+          const body = this._concat([topicBytes, payloadBytes]);
+          const rem = new Uint8Array(this._encodeRemLen(body.length));
+          const pkt = this._concat([new Uint8Array([0x30]), rem, body]);
+          this.ws.send(pkt);
+          return true;
+        }
+
+        _startKeepalive() {
+          const kaMs = Math.max(15, Math.min(60, Number(this.settings.keepalive) || 25)) * 1000;
+          clearInterval(this.pingTimer);
+          this.pingTimer = setInterval(() => {
+            if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+            this.ws.send(new Uint8Array([0xc0, 0x00])); // PINGREQ
+            clearTimeout(this.pingTimeout);
+            this.pingTimeout = setTimeout(() => {
+              this._teardownSocket();
+              this._handleFailure("PINGRESP timeout (8s)");
+            }, 8000);
+          }, kaMs);
+        }
+
+        _appendBuffer(chunk) {
+          const next = new Uint8Array(this.rxBuf.length + chunk.length);
+          next.set(this.rxBuf, 0);
+          next.set(chunk, this.rxBuf.length);
+          this.rxBuf = next;
+        }
+
+        _processBuffer() {
+          while (this.rxBuf.length >= 2) {
+            let multiplier = 1;
+            let remLen = 0;
+            let idx = 1;
+            let complete = false;
+
+            while (idx < this.rxBuf.length && idx <= 4) {
+              const byte = this.rxBuf[idx++];
+              remLen += (byte & 0x7f) * multiplier;
+              multiplier *= 128;
+              if ((byte & 0x80) === 0) { complete = true; break; }
+            }
+
+            if (!complete) return; // Wait for more bytes
+            const totalLen = idx + remLen;
+            if (this.rxBuf.length < totalLen) return; // Fragmented packet
+
+            const pkt = this.rxBuf.slice(0, totalLen);
+            this.rxBuf = this.rxBuf.slice(totalLen);
+            this._handlePacket(pkt, idx);
+          }
+        }
+
+        _handlePacket(pkt, bodyOffset) {
+          const header = pkt[0];
+          const type = header >> 4;
+
+          if (type === 2) { // CONNACK
+            clearTimeout(this.connectTimer);
+            const rc = pkt[bodyOffset + 1];
+            if (rc === 0) {
+              this.connected = true;
+              this.cycleBackoffMs = 3000;
+              const hosts = this.settings.hosts.length ? this.settings.hosts : DEFAULT_SETTINGS.hosts;
+              const host = hosts[this.hostIndex % hosts.length];
+              this.cb.onStatus("connected", `Connected (${host})`, this.buildUrl(host));
+              this._startKeepalive();
+              this.subscribe(TOPICS.SUB_ALL);
+            } else {
+              const reasons = {
+                1: "Unacceptable protocol version",
+                2: "Identifier rejected",
+                3: "Server unavailable",
+                4: "Bad username or password",
+                5: "Not authorized"
+              };
+              const msg = reasons[rc] || `CONNACK error ${rc}`;
+              this._teardownSocket();
+              this._handleFailure(msg);
+            }
+          } else if (type === 3) { // PUBLISH
+            const qos = (header >> 1) & 0x03;
+            const retain = (header & 0x01) === 1;
+            let pos = bodyOffset;
+            const topicLen = (pkt[pos] << 8) | pkt[pos + 1];
+            pos += 2;
+            const topic = textDec.decode(pkt.subarray(pos, pos + topicLen));
+            pos += topicLen;
+
+            if (qos > 0) {
+              const pidHi = pkt[pos], pidLo = pkt[pos + 1];
+              pos += 2;
+              if (qos === 1 && this.ws && this.ws.readyState === WebSocket.OPEN) {
+                this.ws.send(new Uint8Array([0x40, 0x02, pidHi, pidLo])); // PUBACK
+              } else if (qos === 2 && this.ws && this.ws.readyState === WebSocket.OPEN) {
+                this.ws.send(new Uint8Array([0x50, 0x02, pidHi, pidLo])); // PUBREC
+              }
+            }
+
+            const payloadStr = textDec.decode(pkt.subarray(pos));
+            this.cb.onMessage(topic, payloadStr, retain, pkt.length);
+          } else if (type === 13) { // PINGRESP
+            clearTimeout(this.pingTimeout);
+          }
+          // SUBACK (9) acknowledged silently
+        }
+      }
+
+      /* ======================================================================
+         4. APPLICATION STATE & SPARKLINE BUFFERS
+         ====================================================================== */
+      const state = {
+        esp8266: { data: null, lastRx: 0, lwtOffline: false },
+        watlvl:  { data: null, lastRx: 0 },
+        leonardo:{ data: null, lastRx: 0 },
+        pump:    { data: null, lastRx: 0, lwtOffline: false },
+        pumpMac: null,
+        pumpEvents: [],
+        sparks: {
+          tank: [],
+          tds: [],
+          waterT: [],
+          ambT: [],
+          press: [],
+          usonic: []
+        },
+        logs: [],
+        logPaused: false,
+        confirmAction: null
+      };
+
+      function pushSpark(key, val) {
+        if (typeof val !== "number" || !Number.isFinite(val)) return;
+        const arr = state.sparks[key];
+        arr.push(val);
+        if (arr.length > MAX_SPARK_POINTS) arr.shift();
+      }
+
+      function renderSparkline(svgId, arr, color, minFixed = null, maxFixed = null) {
+        const svg = $(svgId);
+        if (!svg) return;
+        if (!arr || arr.length < 2) {
+          svg.innerHTML = `<line x1="0" y1="23" x2="300" y2="23" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>`;
+          return;
+        }
+        const vb = svg.getAttribute("viewBox").split(" ").map(Number);
+        const w = vb[2] || 240, h = vb[3] || 46;
+        const pad = 4;
+        let min = minFixed !== null ? minFixed : Math.min(...arr);
+        let max = maxFixed !== null ? maxFixed : Math.max(...arr);
+        if (max - min < 0.001) { min -= 1; max += 1; }
+
+        const pts = arr.map((v, i) => {
+          const x = (i / (arr.length - 1)) * w;
+          const y = h - pad - ((v - min) / (max - min)) * (h - pad * 2);
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        });
+        const area = `0,${h} ${pts.join(" ")} ${w},${h}`;
+        svg.innerHTML = `
+          <polygon points="${area}" fill="${color}" fill-opacity="0.14"></polygon>
+          <polyline points="${pts.join(" ")}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></polyline>
+        `;
+      }
+
+      /* ======================================================================
+         5. TELEMETRY ROUTING & RENDERING
+         ====================================================================== */
+      function handleIncomingMessage(topic, rawPayload, retain, byteLen) {
+        const trimmed = rawPayload.trim();
+        addLog("RX", topic, trimmed, retain, utf8ByteLength(trimmed));
+
+        let obj;
+        try {
+          obj = JSON.parse(trimmed);
+          if (!obj || typeof obj !== "object" || Array.isArray(obj)) return;
+        } catch {
+          return; // Ignore malformed JSON safely
+        }
+
+        const now = Date.now();
+        const isEmptyLwt = Object.keys(obj).length === 0;
+
+        if (topic === TOPICS.ESP8266) {
+          state.esp8266.lastRx = now;
+          state.esp8266.lwtOffline = isEmptyLwt;
+          state.esp8266.data = isEmptyLwt ? null : obj;
+          renderEsp8266();
+        } else if (topic === TOPICS.WATLWL) {
+          state.watlvl.lastRx = now;
+          state.watlvl.data = obj;
+          const lvlForSpark = typeof obj.wlvl === "number" ? obj.wlvl : (typeof obj.ulvl === "number" ? obj.ulvl : null);
+          if (lvlForSpark !== null) pushSpark("tank", lvlForSpark * 20);
+          renderWatlvl();
+        } else if (topic === TOPICS.LEONARDO) {
+          state.leonardo.lastRx = now;
+          state.leonardo.data = obj;
+          if (obj.probes && Array.isArray(obj.probes.tds)) pushSpark("tds", obj.probes.tds[0]);
+          if (obj.ds18b20 && obj.ds18b20.water && Array.isArray(obj.ds18b20.water.t)) pushSpark("waterT", obj.ds18b20.water.t[0]);
+          if (obj.sht40 && Array.isArray(obj.sht40.t)) pushSpark("ambT", obj.sht40.t[0]);
+          if (obj.bmp280 && Array.isArray(obj.bmp280.p)) pushSpark("press", obj.bmp280.p[0]);
+          if (obj.usonic && Array.isArray(obj.usonic.mm)) pushSpark("usonic", obj.usonic.mm[0]);
+          renderLeonardo();
+          renderWatlvl(); // Re-evaluate probe anomaly check
+        } else if (topic === TOPICS.PUMP_TEL) {
+          state.pump.lastRx = now;
+          state.pump.lwtOffline = isEmptyLwt;
+          state.pump.data = isEmptyLwt ? null : obj;
+          renderPump();
+        } else if (topic === TOPICS.PUMP_EVT) {
+          state.pumpEvents.unshift(obj);
+          if (state.pumpEvents.length > 40) state.pumpEvents.pop();
+          renderPumpEvents();
+        } else if (topic === TOPICS.PUMP_MAC) {
+          state.pumpMac = obj;
+          renderPump();
+        }
+
+        updateStalenessBadges();
+      }
+
+      function renderWatlvl() {
+        const d = state.watlvl.data;
+        if (!d) return;
+
+        const wlvl = typeof d.wlvl === "number" ? d.wlvl : null;
+        const ulvl = typeof d.ulvl === "number" ? d.ulvl : null;
+        const activeStep = wlvl !== null ? wlvl : ulvl;
+        const pct = activeStep !== null ? Math.max(0, Math.min(100, activeStep * 20)) : 0;
+
+        $("tankWaterFill").style.height = `${pct}%`;
+        $("tankPctText").textContent = activeStep !== null ? `${pct}%` : "--%";
+        $("ovWlvl").textContent = wlvl !== null ? `${wlvl} / 5 (${wlvl * 20}%)` : "null";
+        $("ovUlvl").textContent = ulvl !== null ? `${ulvl} / 5 (${ulvl * 20}%)` : "Disabled / null";
+        $("ovMm").textContent = typeof d.mm === "number" ? `${d.mm} mm` : "null";
+        $("ovWatlvlEp").textContent = `Clock: ${fmtEpoch(d.ep)}`;
+
+        // Anomaly check: wlvl === null while leonardo.probes has valid non-null readings
+        const leo = state.leonardo.data;
+        const hasProbeReadings = leo && leo.probes && Array.isArray(leo.probes.adc) && leo.probes.adc.some(v => typeof v === "number");
+        $("probeAnomalyAlert").classList.toggle("hidden", !(wlvl === null && hasProbeReadings));
+
+        renderSparkline("sparkTank", state.sparks.tank, "#06b6d4", 0, 100);
+      }
+
+      function fmtDurS(sec) {
+        if (typeof sec !== "number" || !Number.isFinite(sec) || sec <= 0) return "0s";
+        const s = Math.floor(sec);
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const r = s % 60;
+        if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m ${String(r).padStart(2, "0")}s`;
+        if (m > 0) return `${m}m ${String(r).padStart(2, "0")}s`;
+        return `${r}s`;
+      }
+
+      function renderPumpIna(ina) {
+        const tbody = $("tbodyPumpIna");
+        const badge = $("pumpInaBadge");
+        if (!tbody) return;
+        const rails = [["24v", "24V"], ["5v", "5V"], ["3.3v", "3.3V"]];
+        if (!ina || typeof ina !== "object") {
+          if (badge) { badge.textContent = "Offline / Null"; badge.className = "badge badge-neutral"; }
+          tbody.innerHTML = rails.map(([, label]) =>
+            `<tr><td>${label}</td><td colspan="4" style="color:var(--text-secondary);">null (not attached)</td></tr>`
+          ).join("");
+          return;
+        }
+        if (badge) { badge.textContent = "Online"; badge.className = "badge badge-live"; }
+        tbody.innerHTML = rails.map(([key, label]) => {
+          const r = ina[key];
+          if (!r || typeof r !== "object") {
+            return `<tr><td>${label}</td><td colspan="4" style="color:var(--text-secondary);">--</td></tr>`;
+          }
+          const v = typeof r.v === "number" ? r.v.toFixed(3) : "--";
+          const i = typeof r.i === "number" ? r.i.toFixed(1) : "--";
+          const w = typeof r.w === "number" ? r.w.toFixed(3) : "--";
+          const sv = typeof r.sv === "number" ? r.sv.toFixed(2) : "--";
+          return `<tr><td><strong>${label}</strong></td><td>${v}</td><td>${i}</td><td>${w}</td><td>${sv}</td></tr>`;
+        }).join("");
+      }
+
+      function renderPumpEvents() {
+        const list = $("pumpEvtList");
+        const cnt = $("pumpEvtCount");
+        if (!list) return;
+        if (cnt) cnt.textContent = String(state.pumpEvents.length);
+        if (state.pumpEvents.length === 0) {
+          list.innerHTML = `<div class="hint" style="padding:12px; text-align:center;">No pump events received yet...</div>`;
+          return;
+        }
+        list.innerHTML = state.pumpEvents.map(ev => {
+          const evtName = String(ev.evt || "--");
+          const isFault = evtName.startsWith("fault");
+          const badgeCls = isFault ? "badge-err" : evtName.includes("start") ? "badge-live" : "badge-neutral";
+          return `<div class="log-item">
+            <div class="flex-between" style="gap:8px;">
+              <span class="badge ${badgeCls}">${evtName}</span>
+              <span class="hint mono">${fmtEpoch(ev.ep)}</span>
+            </div>
+            <div class="hint mono" style="margin-top:3px;">mode=${ev.mode || "--"} pump=${ev.pump ?? "--"} lvl=${ev.lvl ?? "null"} fault=${ev.fault || "none"} run=${fmtDurS(ev.run_s)}</div>
+          </div>`;
+        }).join("");
+      }
+
+      function renderPump() {
+        const d = state.pump.data;
+        if (!d) {
+          $("pumpRelayLamp").classList.remove("on");
+          $("pumpRelayText").textContent = state.pump.lwtOffline ? "OFFLINE" : "--";
+          $("pumpReasonText").textContent = "Reason: -- • Run: --";
+          $("ovPumpLvl").textContent = "--";
+          $("pumpFaultAlert").classList.add("hidden");
+          renderPumpIna(null);
+          return;
+        }
+
+        const isOn = d.pump === 1;
+        $("pumpRelayLamp").classList.toggle("on", isOn);
+        $("pumpRelayText").textContent = isOn ? "PUMP ON" : "PUMP OFF";
+        $("pumpRelayText").style.color = isOn ? "var(--accent-emerald)" : "var(--text-primary)";
+        $("pumpReasonText").textContent = `Reason: ${String(d.reason || "none").toUpperCase()} • Run: ${fmtDurS(d.run_s)}`;
+
+        const mode = String(d.mode || "--").toUpperCase();
+        $("pumpModeBadge").textContent = `MODE: ${mode}`;
+        $("pumpModeBadge").className = `badge ${mode === "AUTO" ? "badge-live" : mode === "MANUAL" ? "badge-delayed" : "badge-neutral"}`;
+
+        const src = String(d.src || "none").toUpperCase();
+        $("pumpSrcBadge").textContent = `SRC: ${src}`;
+        $("pumpSrcBadge").className = `badge ${src === "MQTT" ? "badge-cyan" : src === "ESPNOW" ? "badge-delayed" : "badge-err"}`;
+
+        const en = String(d.espnow || "--");
+        const enAck = d.en_ack === 1 ? "ACK" : "NO-ACK";
+        $("pumpEspnowBadge").textContent = `ESP-NOW: ${en.toUpperCase()} (${enAck})`;
+        $("pumpEspnowBadge").className = `badge ${en === "ok" && d.en_ack === 1 ? "badge-live" : en === "ok" ? "badge-delayed" : en === "unconfigured" ? "badge-neutral" : "badge-err"}`;
+
+        const fault = String(d.fault || "none");
+        const hasFault = fault !== "none" && fault !== "";
+        $("pumpFaultAlert").classList.toggle("hidden", !hasFault);
+        if (hasFault) {
+          $("pumpFaultTitle").textContent = `LOCKOUT (${fault.toUpperCase()}) — ${fmtDurS(d.flt_rem)} remaining:`;
+        }
+
+        const isManual = d.mode === "manual";
+        $("btnPumpOn").disabled = !isManual || hasFault || isOn;
+        $("btnPumpOn").classList.toggle("active-mode", isManual && isOn);
+        $("btnPumpOff").disabled = !isOn;
+        $("btnPumpOff").classList.toggle("active-mode", !isOn);
+        $("pumpModeHint").textContent = isManual
+          ? `Manual mode active (A0 ADC ${d.adc ?? "--"}): START/STOP enabled.`
+          : `Auto mode active (A0 ADC ${d.adc ?? "--"}): switch A0 to MANUAL to remote-start; STOP works anytime.`;
+
+        $("ovPumpLvl").textContent = typeof d.lvl === "number" ? `${d.lvl} / 5 (${d.lvl * 20}%)` : "null (Fail-safe)";
+        $("ovPumpSeq").textContent = fmtInt(d.seq);
+        $("ovPumpRssi").textContent = typeof d.rssi === "number" ? `${d.rssi} dBm` : "--";
+        $("ovPumpUp").textContent = fmtUptime(d.up);
+
+        // Sensors tab Pump Health card
+        const macStr = d.mac || (state.pumpMac && state.pumpMac.mac) || "--";
+        $("pumpHostIp").textContent = `${d.host || "--"} (${d.ip || "--"}) • ${macStr}`;
+        $("pumpRssi2").textContent = `${typeof d.rssi === "number" ? d.rssi : "--"} dBm / ADC ${d.adc ?? "--"}`;
+        const mrx = typeof d.mrx === "number" ? d.mrx : d.mqtt_rx;
+        const erx = typeof d.erx === "number" ? d.erx : d.en_rx;
+        const pok = typeof d.pok === "number" ? d.pok : d.pub_ok;
+        $("pumpRx").textContent = `${fmtInt(mrx)} / ${fmtInt(erx)} / ${enAck}`;
+        $("pumpDrops").textContent = `${fmtInt(d.dup)} / ${fmtInt(d.stale)} / ${fmtInt(d.drop)}`;
+        $("pumpSched").textContent = `${d.sched_day ?? 0} / ${d.rec ? "PENDING" : "OK"}`;
+        $("pumpFaultStat").textContent = `${fmtInt(d.flt_cnt)} / ${hasFault ? fmtDurS(d.flt_rem) : "None"}`;
+
+        const freeHeap = Array.isArray(d.mem) && typeof d.mem[1] === "number" ? d.mem[1] : d.heap;
+        if (typeof freeHeap === "number") {
+          const total = 81920;
+          const used = Array.isArray(d.mem) && typeof d.mem[0] === "number" ? d.mem[0] : Math.max(0, total - freeHeap);
+          const pct = Math.min(100, (used / total) * 100);
+          $("pumpMemText").textContent = `${used.toLocaleString()} used / ${freeHeap.toLocaleString()} free`;
+          $("pumpMemBar").style.width = `${pct.toFixed(1)}%`;
+        }
+        $("pumpPubInfo").textContent = `Pub OK: ${fmtInt(pok)} • Up: ${fmtUptime(d.up)} • Clock: ${fmtEpoch(d.ep)}`;
+        renderPumpIna(d.ina);
+      }
+
+      function renderEsp8266() {
+        const d = state.esp8266.data;
+        if (!d) {
+          $("espHostIp").textContent = state.esp8266.lwtOffline ? "Offline (LWT)" : "--";
+          return;
+        }
+        $("espHostIp").textContent = `${d.host || "--"} (${d.ip || "--"})`;
+        $("espRssi").textContent = typeof d.rssi === "number" ? `${d.rssi} dBm` : "-- dBm";
+        $("espUp").textContent = fmtUptime(d.up);
+        $("espLink").textContent = d.el === 1 ? "Peer OK" : "Down / Uncfg";
+        $("espLink").style.color = d.el === 1 ? "var(--accent-emerald)" : "var(--text-secondary)";
+
+        if (Array.isArray(d.mem) && d.mem.length === 2) {
+          const used = d.mem[0], free = d.mem[1];
+          const pct = Math.min(100, (used / 81920) * 100);
+          $("espMemText").textContent = `${used.toLocaleString()} used / ${free.toLocaleString()} free`;
+          $("espMemBar").style.width = `${pct.toFixed(1)}%`;
+        }
+        $("espEpText").textContent = `Clock: ${fmtEpoch(d.ep)}`;
+      }
+
+      function renderLeonardo() {
+        const d = state.leonardo.data;
+        if (!d) return;
+
+        // 1. TDS
+        const tds = d.probes && Array.isArray(d.probes.tds) ? d.probes.tds : null;
+        $("kpiTds").textContent = tds ? fmtInt(tds[0]) : "--";
+        $("kpiTdsTuple").textContent = tds ? `Avg ${fmtInt(tds[1])} • Min ${fmtInt(tds[2])} • Max ${fmtInt(tds[3])}` : "Disabled / Out-of-range / Temp null";
+        renderSparkline("sparkTds", state.sparks.tds, "#06b6d4");
+
+        // 2. Water Temp
+        const wt = d.ds18b20 && d.ds18b20.water && Array.isArray(d.ds18b20.water.t) ? d.ds18b20.water.t : null;
+        $("kpiWaterT").textContent = wt ? fmtNum(wt[0], 2) : "--";
+        $("kpiWaterTTuple").textContent = wt ? `Avg ${fmtNum(wt[1], 2)} • Min ${fmtNum(wt[2], 2)} • Max ${fmtNum(wt[3], 2)}` : "Sensor fault / unplugged";
+        renderSparkline("sparkWaterT", state.sparks.waterT, "#3b82f6");
+
+        // Update TDS Cal live precondition hints
+        const r0 = d.probes && Array.isArray(d.probes.r) ? d.probes.r[0] : null;
+        $("calLiveR0").textContent = typeof r0 === "number" ? String(r0) : "null";
+        $("calLiveT").textContent = wt ? fmtNum(wt[0], 2) : "null";
+        validateTdsCal();
+
+        // 3. SHT40 Ambient + Magnus Dew Point
+        const shtT = d.sht40 && Array.isArray(d.sht40.t) ? d.sht40.t : null;
+        const shtRh = d.sht40 && Array.isArray(d.sht40.rh) ? d.sht40.rh : null;
+        $("kpiAmbT").textContent = shtT ? fmtNum(shtT[0], 2) : "--";
+        $("kpiAmbRh").textContent = shtRh ? fmtNum(shtRh[0], 1) : "--";
+        if (!shtT || !shtRh) {
+          $("kpiAmbNote").textContent = "Fault / 20s Heater Cooldown";
+          $("kpiDewBadge").textContent = "Dew --";
+        } else {
+          const dp = magnusDewPoint(shtT[0], shtRh[0]);
+          $("kpiDewBadge").textContent = dp !== null ? `Dew ${dp.toFixed(1)}°C` : "Dew --";
+          $("kpiAmbNote").textContent = `T Avg ${fmtNum(shtT[1], 1)}°C • RH Avg ${fmtNum(shtRh[1], 1)}%`;
+        }
+        renderSparkline("sparkAmb", state.sparks.ambT, "#10b981");
+
+        // 4. BMP280 & Rain
+        const bmpP = d.bmp280 && Array.isArray(d.bmp280.p) ? d.bmp280.p : null;
+        const bmpA = d.bmp280 && Array.isArray(d.bmp280.alt) ? d.bmp280.alt : null;
+        const bmpT = d.bmp280 && Array.isArray(d.bmp280.t) ? d.bmp280.t : null;
+        $("kpiPress").textContent = bmpP ? fmtNum(bmpP[0], 2) : "--";
+        $("kpiPressTuple").textContent = `Alt ${bmpA ? fmtNum(bmpA[0], 1) : "--"} m • BMP T ${bmpT ? fmtNum(bmpT[0], 2) : "--"} °C`;
+        renderSparkline("sparkPress", state.sparks.press, "#8b5cf6");
+
+        const rainAdc = d.rain && typeof d.rain.adc === "number" ? d.rain.adc : null;
+        const rainV = d.rain && typeof d.rain.v === "number" ? d.rain.v : null;
+        if (rainAdc !== null) {
+          const wetPct = Math.max(0, Math.min(100, ((1023 - rainAdc) / 1023) * 100));
+          const isWet = rainAdc < 850;
+          $("kpiRainBadge").textContent = isWet ? `WET (${wetPct.toFixed(0)}%)` : "DRY";
+          $("kpiRainBadge").className = `badge ${isWet ? "badge-blue" : "badge-neutral"}`;
+          $("sensRainLive").textContent = `${rainAdc} ADC / ${fmtNum(rainV, 3)} V`;
+          $("sensRainBar").style.width = `${wetPct.toFixed(1)}%`;
+          $("sensRainLabel").textContent = `Moisture intensity: ${wetPct.toFixed(0)}% (Dry ≈ 1023)`;
+        } else {
+          $("kpiRainBadge").textContent = "Rain: null";
+          $("sensRainLive").textContent = "null";
+          $("sensRainBar").style.width = "0%";
+        }
+
+        // 5. Ultrasonic
+        const umm = d.usonic && Array.isArray(d.usonic.mm) ? d.usonic.mm : null;
+        $("sensUsonicLive").textContent = umm ? `${fmtInt(umm[0])} mm` : "null";
+        $("sensUsonicTuple").textContent = umm ? `Avg ${fmtInt(umm[1])} • Min ${fmtInt(umm[2])} • Max ${fmtInt(umm[3])} mm` : "Sensor timeout / fault";
+        renderSparkline("sparkUsonic", state.sparks.usonic, "#f59e0b");
+
+        // 6. Graphite Probes Table
+        if (d.probes) {
+          const rows = [];
+          for (let i = 0; i < 5; i++) {
+            const adc = Array.isArray(d.probes.adc) ? d.probes.adc[i] : null;
+            const v = Array.isArray(d.probes.v) ? d.probes.v[i] : null;
+            const r = Array.isArray(d.probes.r) ? d.probes.r[i] : null;
+            const wetPct = typeof adc === "number" ? Math.max(0, Math.min(100, ((1023 - adc) / 1023) * 100)) : 0;
+            const isWet = typeof adc === "number" && adc < 820;
+            const tag = i === 0 ? ` <span class="badge badge-cyan" style="font-size:9px;">TDS Ref</span>` : "";
+            rows.push(`
+              <tr>
+                <td><strong>P0&ndash;P${i + 1}</strong>${tag}</td>
+                <td>${typeof adc === "number" ? adc : "null"}</td>
+                <td>${typeof v === "number" ? v.toFixed(3) + " V" : "null"}</td>
+                <td>${typeof r === "number" ? r + " &Omega;" : "null"}</td>
+                <td style="min-width:110px;">
+                  <div class="flex-row" style="gap:6px;">
+                    <div class="bar-track" style="width:60px;"><div class="bar-fill" style="width:${wetPct.toFixed(0)}%; background:${isWet ? "var(--accent-cyan)" : "var(--text-muted)"};"></div></div>
+                    <span class="badge ${isWet ? "badge-cyan" : "badge-neutral"}" style="font-size:10px;">${typeof adc === "number" ? (isWet ? "WET" : "DRY") : "ERR"}</span>
+                  </div>
+                </td>
+              </tr>
+            `);
+          }
+          $("tbodyProbes").innerHTML = rows.join("");
+
+          for (let i = 0; i < 4; i++) {
+            const raVal = Array.isArray(d.probes.ra) ? d.probes.ra[i] : null;
+            $(`ra${i}`).textContent = typeof raVal === "number" ? `${raVal} Ω` : "null";
+          }
+        }
+
+        // 7. DS18B20 Bus Table (Primary + Dynamic 16-hex ROMs)
+        if (d.ds18b20 && typeof d.ds18b20 === "object") {
+          const keys = Object.keys(d.ds18b20);
+          const rows = [];
+          let count = 0;
+
+          // Water slot first
+          const wObj = d.ds18b20.water;
+          const wtArr = wObj && Array.isArray(wObj.t) ? wObj.t : null;
+          if (wObj) count++;
+          rows.push(`
+            <tr>
+              <td><strong>water</strong> <span class="badge badge-blue" style="font-size:9px;">Primary</span></td>
+              <td><strong>${wtArr ? fmtNum(wtArr[0], 2) + " &deg;C" : "null"}</strong></td>
+              <td>${wtArr ? `${fmtNum(wtArr[1], 2)} / ${fmtNum(wtArr[2], 2)} / ${fmtNum(wtArr[3], 2)}` : "--"}</td>
+              <td><span class="hint">Active</span></td>
+            </tr>
+          `);
+
+          // Dynamic 16-hex ROM keys
+          for (const k of keys) {
+            if (!/^[0-9a-f]{16}$/.test(k)) continue;
+            count++;
+            const tArr = d.ds18b20[k] && Array.isArray(d.ds18b20[k].t) ? d.ds18b20[k].t : null;
+            rows.push(`
+              <tr>
+                <td>${escapeHtml(k)}</td>
+                <td><strong>${tArr ? fmtNum(tArr[0], 2) + " &deg;C" : "null"}</strong></td>
+                <td>${tArr ? `${fmtNum(tArr[1], 2)} / ${fmtNum(tArr[2], 2)} / ${fmtNum(tArr[3], 2)}` : "--"}</td>
+                <td><button class="btn btn-sm btn-primary" data-set-wrom="${escapeHtml(k)}">Set as Water Probe</button></td>
+              </tr>
+            `);
+          }
+          $("dsCountBadge").textContent = `${count} sensor${count === 1 ? "" : "s"}`;
+          $("tbodyDs18b20").innerHTML = rows.join("");
+        }
+
+        // 8. INA3221 Rails
+        if (d.ina3221) {
+          const rails = ["24v", "5v", "3.3v"];
+          $("tbodyIna").innerHTML = rails.map(rk => {
+            const r = d.ina3221[rk];
+            if (!r) return `<tr><td><strong>${rk.toUpperCase()}</strong></td><td colspan="4" style="color:var(--accent-rose);">null (Rail / Chip Fault)</td></tr>`;
+            return `
+              <tr>
+                <td><strong>${rk.toUpperCase()}</strong></td>
+                <td>${fmtNum(r.v, 3)} V</td>
+                <td>${fmtNum(r.i, 1)} mA</td>
+                <td>${fmtNum(r.w, 3)} W</td>
+                <td>${fmtNum(r.sv, 2)} mV</td>
+              </tr>
+            `;
+          }).join("");
+        }
+
+        // 9. Leonardo MCU Health
+        const cpu = Array.isArray(d.cpu) ? d.cpu : null;
+        $("leoCpu").textContent = cpu ? `${fmtInt(cpu[0])} °C` : "-- °C";
+        $("leoCpuTuple").textContent = cpu ? `CPU 24h: Avg ${fmtInt(cpu[1])}°C • Min ${fmtInt(cpu[2])}°C • Max ${fmtInt(cpu[3])}°C` : "CPU 24h: --";
+        $("leoUp").textContent = fmtUptime(d.up);
+        $("leoRbt").textContent = fmtUptime(d.rbt);
+        $("leoEp").textContent = fmtEpoch(d.ep);
+        if (Array.isArray(d.mem) && d.mem.length === 2) {
+          const used = d.mem[0], free = d.mem[1];
+          const pct = Math.min(100, (used / 2560) * 100);
+          $("leoMemText").textContent = `${used} used / ${free} free`;
+          $("leoMemBar").style.width = `${pct.toFixed(1)}%`;
+        }
+      }
+
+      /* ======================================================================
+         6. STALENESS & LWT HEALTH MONITOR (1s tick)
+         ====================================================================== */
+      function evalStreamStatus(lastRx, lwtOffline = false) {
+        if (lwtOffline) return { cls: "offline", text: "Offline (LWT)", age: "LWT" };
+        if (!lastRx) return { cls: "wait", text: "Waiting", age: "--" };
+        const ageSec = (Date.now() - lastRx) / 1000;
+        const ageStr = `${ageSec.toFixed(1)}s ago`;
+        if (ageSec <= 8.5) return { cls: "live", text: "Live", age: ageStr };
+        if (ageSec <= 12.5) return { cls: "delayed", text: "Delayed", age: ageStr };
+        return { cls: "stale", text: "Stale", age: ageStr };
+      }
+
+      function applyBadge(badgeId, dotId, status) {
+        if (badgeId && $(badgeId)) {
+          $(badgeId).textContent = status.text;
+          $(badgeId).className = `badge badge-${status.cls}`;
+        }
+        if (dotId && $(dotId)) {
+          $(dotId).className = `dot ${status.cls}`;
+        }
+      }
+
+      function updateStalenessBadges() {
+        const sEsp = evalStreamStatus(state.esp8266.lastRx, state.esp8266.lwtOffline);
+        const sWat = evalStreamStatus(state.watlvl.lastRx, false);
+        const sLeo = evalStreamStatus(state.leonardo.lastRx, false);
+        const sPump = evalStreamStatus(state.pump.lastRx, state.pump.lwtOffline);
+
+        applyBadge("badgeEsp07", "dotEsp07", sEsp);
+        applyBadge("badgeWatlvl", null, sWat);
+        applyBadge("badgeLeo", "dotLeo", sLeo);
+        applyBadge("badgePump", "dotPump", sPump);
+        applyBadge("badgePump2", null, sPump);
+
+        $("watlvlAge").textContent = sWat.age;
+        $("pumpAge").textContent = sPump.age;
+      }
+
+      /* ======================================================================
+         7. COMMAND PUBLISHING & STRICT CLIENT-SIDE VALIDATION
+         ====================================================================== */
+      function publishCommand(topic, payloadObj) {
+        const compact = JSON.stringify(payloadObj);
+        const bytes = utf8ByteLength(compact);
+        const ok = mqtt.publish(topic, compact);
+        if (!ok) {
+          showToast("Cannot publish: MQTT broker is not connected.", "err");
+          return false;
+        }
+        addLog("TX", topic, compact, false, bytes);
+        showToast(`Published to ${topic.split("/").slice(-2).join("/")} (QoS 0, retain: false) — verify on next 4s frame.`, "ok");
+        return true;
+      }
+
+      // 7.1 TDS Calibration Validator
+      function validateTdsCal() {
+        const ppmRaw = $("inTdsPpm").value.trim();
+        const ppm = Number(ppmRaw);
+        const useT = $("chkTdsTemp").checked;
+        const tRaw = $("inTdsTemp").value.trim();
+        const t = Number(tRaw);
+
+        let valid = true;
+        if (ppmRaw === "" || !Number.isInteger(ppm) || ppm < 0 || ppm > 9999) {
+          $("inTdsPpm").classList.add("invalid");
+          $("errTdsPpm").textContent = "Must be integer 0..9999";
+          $("errTdsPpm").className = "hint err";
+          valid = false;
+        } else {
+          $("inTdsPpm").classList.remove("invalid");
+          $("errTdsPpm").textContent = ppm === 0 ? "0 disables TDS (sets k25=0)" : "Valid PPM";
+          $("errTdsPpm").className = "hint ok";
+        }
+
+        const payload = { cmd: "tds_cal", ppm: Number.isFinite(ppm) ? ppm : 0 };
+        if (useT) {
+          if (tRaw === "" || !Number.isFinite(t) || t < 0 || t > 60 || !/^\d+(\.\d{1,2})?$/.test(tRaw)) {
+            $("inTdsTemp").classList.add("invalid");
+            $("errTdsTemp").textContent = "Must be 0..60.00 °C (max 2 dec)";
+            $("errTdsTemp").className = "hint err";
+            valid = false;
+          } else {
+            $("inTdsTemp").classList.remove("invalid");
+            $("errTdsTemp").textContent = "Valid temperature override";
+            $("errTdsTemp").className = "hint ok";
+            payload.t = Number(t.toFixed(2));
+          }
+        } else {
+          $("inTdsTemp").classList.remove("invalid");
+          $("errTdsTemp").textContent = "Uses live ds18b20.water.t";
+          $("errTdsTemp").className = "hint";
+        }
+
+        const json = JSON.stringify(payload);
+        const bytes = utf8ByteLength(json);
+        $("prevTdsCal").textContent = `${json}  (${bytes} B)`;
+        if (bytes < 22 || bytes > 128) valid = false;
+
+        // Precondition advisory warning
+        const warns = [];
+        const leo = state.leonardo.data;
+        const r0 = leo && leo.probes && Array.isArray(leo.probes.r) ? leo.probes.r[0] : null;
+        const wt = leo && leo.ds18b20 && leo.ds18b20.water && Array.isArray(leo.ds18b20.water.t) ? leo.ds18b20.water.t[0] : null;
+        if (ppm > 0) {
+          if (r0 === null || r0 < 40 || r0 > 15000) warns.push("r[0] outside 40..15000 Ω");
+          if (!useT && wt === null) warns.push("water temp is null (enable Temp override)");
+        }
+        $("tdsCalWarn").textContent = warns.length ? `Note: ${warns.join("; ")}` : "";
+        $("tdsCalWarn").className = warns.length ? "hint err" : "hint";
+
+        $("btnSendTdsCal").disabled = !valid;
+        return valid ? payload : null;
+      }
+
+      // 7.2 WROM Validator
+      function validateWrom() {
+        const val = $("inWrom").value.trim().toLowerCase();
+        const isDef = val === "default";
+        const isRom = isValidDs18b20Rom(val);
+        const valid = isDef || isRom;
+
+        $("inWrom").classList.toggle("valid", valid);
+        $("inWrom").classList.toggle("invalid", val.length > 0 && !valid);
+        $("wromBadge").textContent = valid ? (isDef ? "DEFAULT" : "CRC-8 OK") : (val ? "INVALID" : "--");
+        $("wromBadge").className = `badge ${valid ? "badge-live" : val ? "badge-err" : "badge-neutral"}`;
+
+        const payload = { cmd: "wrom", rom: val || "default" };
+        const json = JSON.stringify(payload);
+        const bytes = utf8ByteLength(json);
+        $("prevWrom").textContent = `${json}  (${bytes} B)`;
+        $("btnSendWrom").disabled = !(valid && bytes >= 22 && bytes <= 128);
+        return valid ? payload : null;
+      }
+
+      // 7.3 Atomic Config Patch (cfg) Validator
+      function validateCfg() {
+        const payload = { cmd: "cfg" };
+        const errors = [];
+        let selected = 0;
+
+        document.querySelectorAll(".cfg-chk").forEach(chk => {
+          if (!chk.checked) return;
+          selected++;
+          const key = chk.dataset.key;
+          if (key === "k25") {
+            const v = Number($("cfg_k25").value);
+            if (!Number.isInteger(v) || v < 0 || v > 50000000) errors.push("k25 must be integer 0..50000000");
+            else payload.k25 = v;
+          } else if (key === "alpha") {
+            const pct = Number($("cfg_alpha").value);
+            const wire = Math.round(pct * 10);
+            $("cfg_alpha_wire").textContent = `wire: ${Number.isFinite(wire) ? wire : "--"}`;
+            if (!Number.isFinite(pct) || wire < 0 || wire > 50) errors.push("alpha must be 0.0..5.0 %/°C (wire 0..50)");
+            else payload.alpha = wire;
+          } else if (key === "r_lead") {
+            const v = Number($("cfg_r_lead").value);
+            if (!Number.isInteger(v) || v < 0 || v > 500) errors.push("r_lead must be integer 0..500 Ω");
+            else payload.r_lead = v;
+          } else if (key === "wet") {
+            const on = Number($("cfg_wet_on").value);
+            const off = Number($("cfg_wet_off").value);
+            if (!Number.isInteger(on) || on < 1 || on > 1022) errors.push("wet_on must be 1..1022");
+            if (!Number.isInteger(off) || off < 2 || off > 1023) errors.push("wet_off must be 2..1023");
+            if (on >= off) errors.push("wet_on must be strictly less than wet_off");
+            payload.wet_on = on;
+            payload.wet_off = off;
+          } else if (key === "usonic") {
+            const empty = Number($("cfg_u_empty").value);
+            const full = Number($("cfg_u_full").value);
+            const bothZero = empty === 0 && full === 0;
+            const validPair = Number.isInteger(empty) && Number.isInteger(full) && full >= 1 && full < empty && empty <= 4500;
+            if (!bothZero && !validPair) {
+              errors.push("Ultrasonic must be both 0 (disable) OR 1 <= u_full < u_empty <= 4500");
+            } else {
+              payload.u_empty = empty;
+              payload.u_full = full;
+            }
+          }
+        });
+
+        // Always update alpha wire hint even if unchecked
+        const aWire = Math.round(Number($("cfg_alpha").value) * 10);
+        $("cfg_alpha_wire").textContent = `wire: ${Number.isFinite(aWire) ? aWire : "--"}`;
+
+        if (selected === 0) {
+          $("prevCfg").textContent = "Select at least one parameter above...";
+          $("cfgByteBadge").textContent = "0 / 192 B";
+          $("cfgError").classList.add("hidden");
+          $("btnSendCfg").disabled = true;
+          return null;
+        }
+
+        const json = JSON.stringify(payload);
+        const bytes = utf8ByteLength(json);
+        $("prevCfg").textContent = json;
+        $("cfgByteBadge").textContent = `${bytes} / 192 B`;
+        $("cfgByteBadge").className = `badge mono ${bytes > 192 ? "badge-err" : "badge-cyan"}`;
+
+        if (bytes > 192) errors.push("Payload exceeds 192 B firmware cap");
+
+        if (errors.length > 0) {
+          $("cfgError").textContent = errors.join(" • ");
+          $("cfgError").classList.remove("hidden");
+          $("btnSendCfg").disabled = true;
+          return null;
+        }
+
+        $("cfgError").classList.add("hidden");
+        $("btnSendCfg").disabled = false;
+        return payload;
+      }
+
+      /* ======================================================================
+         8. MQTT INSPECTOR LOG
+         ====================================================================== */
+      function addLog(dir, topic, payload, retain, bytes) {
+        if (state.logPaused) return;
+        const ts = new Date().toLocaleTimeString([], { hour12: false });
+        state.logs.unshift({ dir, topic, payload, retain, bytes, ts });
+        if (state.logs.length > MAX_LOG_ITEMS) state.logs.pop();
+        $("logCountBadge").textContent = String(state.logs.length);
+        renderLogs();
+      }
+
+      function renderLogs() {
+        const filter = $("logFilter").value;
+        const list = $("logList");
+        const filtered = state.logs.filter(item => {
+          if (filter === "all") return true;
+          if (filter === "cmd") return item.dir === "TX";
+          return item.topic === filter;
+        });
+
+        if (!filtered.length) {
+          list.innerHTML = `<div class="hint" style="padding:16px; text-align:center;">No matching messages yet.</div>`;
+          return;
+        }
+
+        list.innerHTML = filtered.slice(0, 60).map((item, idx) => `
+          <div class="log-item">
+            <div class="log-meta">
+              <div class="flex-row">
+                <span class="badge ${item.dir === "TX" ? "badge-delayed" : "badge-cyan"}">${item.dir}</span>
+                <strong class="mono">${escapeHtml(item.topic)}</strong>
+                ${item.retain ? `<span class="badge badge-neutral">RETAIN</span>` : ""}
+              </div>
+              <div class="flex-row">
+                <span class="hint mono">${item.ts} &bull; ${item.bytes} B</span>
+                <button class="btn btn-sm" data-copy-log="${idx}" style="min-height:24px; padding:2px 8px;">Copy</button>
+              </div>
+            </div>
+            <div class="log-payload">${escapeHtml(item.payload)}</div>
+          </div>
+        `).join("");
+
+        list.querySelectorAll("[data-copy-log]").forEach(btn => {
+          btn.onclick = () => {
+            const i = Number(btn.dataset.copyLog);
+            if (filtered[i]) copyText(filtered[i].payload);
+          };
+        });
+      }
+
+      /* ======================================================================
+         9. SETTINGS, THEME & MODALS
+         ====================================================================== */
+      function loadSettings() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY_SETTINGS);
+          if (!raw) return { ...DEFAULT_SETTINGS, hosts: [...DEFAULT_SETTINGS.hosts] };
+          const parsed = JSON.parse(raw);
+          return {
+            hosts: Array.isArray(parsed.hosts) && parsed.hosts.length ? parsed.hosts : [...DEFAULT_SETTINGS.hosts],
+            protocol: parsed.protocol === "wss" ? "wss" : "ws",
+            port: Number(parsed.port) || 9001,
+            path: typeof parsed.path === "string" ? parsed.path : "",
+            keepalive: Number(parsed.keepalive) || 25,
+            username: typeof parsed.username === "string" ? parsed.username : DEFAULT_SETTINGS.username,
+            password: typeof parsed.password === "string" ? parsed.password : DEFAULT_SETTINGS.password
+          };
+        } catch {
+          return { ...DEFAULT_SETTINGS, hosts: [...DEFAULT_SETTINGS.hosts] };
+        }
+      }
+
+      function saveSettings(s) {
+        try { localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(s)); } catch (_) {}
+      }
+
+      function checkMixedContent(settings) {
+        const isHttps = window.location.protocol === "https:";
+        const isWs = settings.protocol !== "wss";
+        $("mixedContentBanner").classList.toggle("hidden", !(isHttps && isWs));
+      }
+
+      function openModal(id) { $(id).classList.add("open"); }
+      function closeModal(id) { $(id).classList.remove("open"); }
+
+      function openConfirm(title, bodyHtml, topic, payloadObj) {
+        $("confirmTitle").textContent = title;
+        $("confirmBody").innerHTML = bodyHtml;
+        $("confirmPayload").textContent = `${topic} -> ${JSON.stringify(payloadObj)}`;
+        state.confirmAction = () => publishCommand(topic, payloadObj);
+        openModal("modalConfirm");
+      }
+
+      function initTheme() {
+        const saved = localStorage.getItem(STORAGE_KEY_THEME) || "dark";
+        applyTheme(saved);
+      }
+
+      function applyTheme(theme) {
+        document.documentElement.setAttribute("data-theme", theme);
+        $("iconSun").classList.toggle("hidden", theme !== "dark");
+        $("iconMoon").classList.toggle("hidden", theme === "dark");
+        try { localStorage.setItem(STORAGE_KEY_THEME, theme); } catch (_) {}
+      }
+
+      /* ======================================================================
+         10. EVENT BINDINGS & BOOTSTRAP
+         ====================================================================== */
+      // Tabs
+      document.querySelectorAll(".tab-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+          document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+          btn.classList.add("active");
+          $(`tab-${btn.dataset.tab}`).classList.add("active");
+        });
+      });
+
+      // Theme toggle
+      $("btnTheme").addEventListener("click", () => {
+        const cur = document.documentElement.getAttribute("data-theme");
+        applyTheme(cur === "dark" ? "light" : "dark");
+      });
+
+      // Dismiss mixed-content banner
+      $("btnDismissMixed").addEventListener("click", () => $("mixedContentBanner").classList.add("hidden"));
+
+      // Modal close buttons
+      document.querySelectorAll("[data-close-modal]").forEach(btn => {
+        btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
+      });
+
+      // Settings Modal
+      $("btnSettings").addEventListener("click", () => {
+        const s = mqtt.settings;
+        $("setHosts").value = s.hosts.join(", ");
+        $("setProto").value = s.protocol;
+        $("setPort").value = s.port;
+        $("setKeepalive").value = s.keepalive;
+        $("setPath").value = s.path;
+        $("setUser").value = s.username;
+        $("setPass").value = s.password;
+        openModal("modalSettings");
+      });
+
+      $("btnResetSettings").addEventListener("click", () => {
+        $("setHosts").value = DEFAULT_SETTINGS.hosts.join(", ");
+        $("setProto").value = DEFAULT_SETTINGS.protocol;
+        $("setPort").value = DEFAULT_SETTINGS.port;
+        $("setKeepalive").value = DEFAULT_SETTINGS.keepalive;
+        $("setPath").value = DEFAULT_SETTINGS.path;
+        $("setUser").value = DEFAULT_SETTINGS.username;
+        $("setPass").value = DEFAULT_SETTINGS.password;
+      });
+
+      $("btnSaveSettings").addEventListener("click", () => {
+        const hosts = $("setHosts").value.split(",").map(h => h.trim()).filter(Boolean);
+        const s = {
+          hosts: hosts.length ? hosts : [...DEFAULT_SETTINGS.hosts],
+          protocol: $("setProto").value === "wss" ? "wss" : "ws",
+          port: Math.max(1, Math.min(65535, Number($("setPort").value) || 9001)),
+          path: $("setPath").value.trim(),
+          keepalive: Math.max(15, Math.min(60, Number($("setKeepalive").value) || 25)),
+          username: $("setUser").value,
+          password: $("setPass").value
+        };
+        saveSettings(s);
+        checkMixedContent(s);
+        closeModal("modalSettings");
+        mqtt.updateSettings(s);
+        showToast("Broker settings saved. Reconnecting...", "info");
+      });
+
+      // Pump control buttons
+      document.querySelectorAll("[data-pump-cmd]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          publishCommand(TOPICS.PUMP_CMD, { cmd: btn.dataset.pumpCmd });
+        });
+      });
+
+      // Confirm modal OK
+      $("btnConfirmOk").addEventListener("click", () => {
+        if (typeof state.confirmAction === "function") state.confirmAction();
+        state.confirmAction = null;
+        closeModal("modalConfirm");
+      });
+
+      // Guarded Maintenance Actions
+      $("btnTdsReset").addEventListener("click", () => {
+        openConfirm(
+          "Factory Reset ESP-07 Runtime Config",
+          "This restores <strong>k25, alpha, r_lead, wet_on, wet_off, u_empty, u_full, custom wrom flag</strong> to compiled defaults and clears 24h TDS stats.",
+          TOPICS.WATER_CMD,
+          { cmd: "tds_reset" }
+        );
+      });
+
+      $("btnRebootLeo").addEventListener("click", () => {
+        openConfirm(
+          "Reboot Water Monitor (Arduino Leonardo)",
+          "ESP-07 will forward <code class='mono'>{\"cmd\":\"reboot\"}</code> over UART1 to Leonardo. ESP-07 stays online; Leonardo <code class='mono'>up</code> resets near 0 and <code class='mono'>rbt</code> resets near 604800.",
+          TOPICS.WATER_CMD,
+          { cmd: "reboot" }
+        );
+      });
+
+      const triggerPumpReboot = () => {
+        openConfirm(
+          "Reboot Pump Controller (ESP-12F)",
+          "The pump controller will immediately turn the <strong>relay OFF</strong>, close MQTT cleanly, and restart the ESP-12F (<code class='mono'>up</code> resets near 0).",
+          TOPICS.PUMP_CMD,
+          { cmd: "reboot" }
+        );
+      };
+      $("btnRebootPump").addEventListener("click", triggerPumpReboot);
+      $("btnQuickRebootPump").addEventListener("click", triggerPumpReboot);
+
+      // TDS Cal inputs
+      $("inTdsPpm").addEventListener("input", validateTdsCal);
+      $("inTdsTemp").addEventListener("input", validateTdsCal);
+      $("chkTdsTemp").addEventListener("change", () => {
+        $("inTdsTemp").disabled = !$("chkTdsTemp").checked;
+        validateTdsCal();
+      });
+      $("btnSendTdsCal").addEventListener("click", () => {
+        const p = validateTdsCal();
+        if (p) publishCommand(TOPICS.WATER_CMD, p);
+      });
+
+      // WROM inputs
+      $("inWrom").addEventListener("input", validateWrom);
+      $("btnWromDefault").addEventListener("click", () => {
+        $("inWrom").value = "default";
+        validateWrom();
+        publishCommand(TOPICS.WATER_CMD, { cmd: "wrom", rom: "default" });
+      });
+      $("btnSendWrom").addEventListener("click", () => {
+        const p = validateWrom();
+        if (p) publishCommand(TOPICS.WATER_CMD, p);
+      });
+
+      // One-click DS18B20 "Set as Water Probe" delegation
+      $("tbodyDs18b20").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-set-wrom]");
+        if (!btn) return;
+        const rom = btn.dataset.setWrom;
+        if (!isValidDs18b20Rom(rom)) {
+          showToast(`Invalid DS18B20 ROM CRC-8: ${rom}`, "err");
+          return;
+        }
+        publishCommand(TOPICS.WATER_CMD, { cmd: "wrom", rom });
+      });
+
+      // Atomic CFG inputs
+      document.querySelectorAll(".cfg-chk, #cfg_k25, #cfg_alpha, #cfg_r_lead, #cfg_wet_on, #cfg_wet_off, #cfg_u_empty, #cfg_u_full")
+        .forEach(el => el.addEventListener("input", validateCfg));
+      document.querySelectorAll(".cfg-chk").forEach(el => el.addEventListener("change", validateCfg));
+
+      $("btnDisableUsonic").addEventListener("click", () => {
+        const chk = document.querySelector('.cfg-chk[data-key="usonic"]');
+        if (chk) chk.checked = true;
+        $("cfg_u_empty").value = "0";
+        $("cfg_u_full").value = "0";
+        validateCfg();
+      });
+
+      $("btnSendCfg").addEventListener("click", () => {
+        const p = validateCfg();
+        if (p) publishCommand(TOPICS.WATER_CMD, p);
+      });
+
+      // Inspector Controls
+      $("logFilter").addEventListener("change", renderLogs);
+      $("btnLogPause").addEventListener("click", () => {
+        state.logPaused = !state.logPaused;
+        $("btnLogPause").textContent = state.logPaused ? "Resume" : "Pause";
+      });
+      $("btnLogClear").addEventListener("click", () => {
+        state.logs = [];
+        $("logCountBadge").textContent = "0";
+        renderLogs();
+      });
+
+      // Instantiate Native MQTT Client
+      const mqtt = new NativeMqttClient({
+        onStatus: (status, text, url) => {
+          if (url) $("hdrBrokerUrl").textContent = url;
+          $("hdrConnText").textContent = text;
+          const dot = $("dotBroker");
+          if (status === "connected") {
+            dot.className = "dot live";
+            $("lblBroker").textContent = "Connected";
+          } else if (status === "connecting") {
+            dot.className = "dot connecting";
+            $("lblBroker").textContent = "Connecting";
+          } else {
+            dot.className = "dot offline";
+            $("lblBroker").textContent = "Offline";
+          }
+        },
+        onMessage: handleIncomingMessage
+      });
+
+      // Boot
+      initTheme();
+      checkMixedContent(mqtt.settings);
+      validateTdsCal();
+      validateWrom();
+      validateCfg();
+      setInterval(updateStalenessBadges, 1000);
+      mqtt.start();
+    })();
+  </script>
+</body>
+</html>

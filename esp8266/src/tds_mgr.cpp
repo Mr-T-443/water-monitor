@@ -14,7 +14,7 @@
 #define snprintf_P snprintf
 #endif
 
-#define ESP_NV_MAGIC      0x574D4332UL  // "WMC2"
+#define ESP_NV_MAGIC      0x574D4333UL  // "WMC3"
 #define ESP_NV_EE_BYTES   64U
 
 typedef struct {
@@ -28,9 +28,12 @@ typedef struct {
     uint16_t ulvl_full_mm;
     uint8_t  has_custom_wrom;
     uint8_t  water_rom[8];
-    uint8_t  reserved;
+    uint8_t  has_pump_mac;
+    uint8_t  pump_mac[6];
     uint16_t crc16;
 } esp_nv_cfg_t;
+
+static_assert(sizeof(esp_nv_cfg_t) <= ESP_NV_EE_BYTES, "esp_nv_cfg_t exceeds EEPROM sector");
 
 #ifdef UNIT_TEST_HOST
 static esp_nv_cfg_t sim_esp_ee;
@@ -70,6 +73,8 @@ static void load_default_cfg(esp_runtime_cfg_t *cfg) {
     cfg->ulvl_full_mm    = ESP_CFG_ULVL_FULL_MM;
     cfg->has_custom_wrom = false;
     memset(cfg->water_rom, 0, sizeof(cfg->water_rom));
+    cfg->has_pump_mac    = false;
+    memset(cfg->pump_mac, 0, sizeof(cfg->pump_mac));
 }
 
 static bool ulvl_cfg_valid(uint16_t empty_mm, uint16_t full_mm) {
@@ -77,13 +82,15 @@ static bool ulvl_cfg_valid(uint16_t empty_mm, uint16_t full_mm) {
     return empty_mm > full_mm && empty_mm <= 4500U;
 }
 
-static bool runtime_cfg_valid(const esp_runtime_cfg_t *c) {
-    if (!c) return false;
+static bool tds_and_probe_cfg_valid(const esp_runtime_cfg_t *c) {
     if (c->tds_alpha_pct10 > 50U || c->tds_r_lead_ohm >= TDS_R_MAX_OHM) return false;
-    if (c->wet_on_adc == 0U || c->wet_on_adc >= c->wet_off_adc || c->wet_off_adc > 1023U) {
-        return false;
-    }
+    return c->wet_on_adc > 0U && c->wet_on_adc < c->wet_off_adc && c->wet_off_adc <= 1023U;
+}
+
+static bool runtime_cfg_valid(const esp_runtime_cfg_t *c) {
+    if (!c || !tds_and_probe_cfg_valid(c)) return false;
     if (c->has_custom_wrom && !leo_uart_ds18b20_rom_valid(c->water_rom)) return false;
+    if (c->has_pump_mac && !espnow_mac_is_valid_unicast(c->pump_mac)) return false;
     return ulvl_cfg_valid(c->ulvl_empty_mm, c->ulvl_full_mm);
 }
 
@@ -105,6 +112,8 @@ static void save_nv_cfg(const esp_runtime_cfg_t *cfg) {
     nv.ulvl_full_mm    = cfg->ulvl_full_mm;
     nv.has_custom_wrom = cfg->has_custom_wrom ? 1U : 0U;
     memcpy(nv.water_rom, cfg->water_rom, sizeof(nv.water_rom));
+    nv.has_pump_mac    = cfg->has_pump_mac ? 1U : 0U;
+    memcpy(nv.pump_mac, cfg->pump_mac, sizeof(nv.pump_mac));
     nv.crc16           = nv_cfg_crc(&nv);
     nv_write(&nv);
 }
@@ -124,6 +133,8 @@ static bool load_nv_cfg(esp_runtime_cfg_t *out) {
     candidate.ulvl_full_mm    = nv.ulvl_full_mm;
     candidate.has_custom_wrom = (nv.has_custom_wrom != 0U);
     memcpy(candidate.water_rom, nv.water_rom, sizeof(candidate.water_rom));
+    candidate.has_pump_mac    = (nv.has_pump_mac != 0U);
+    memcpy(candidate.pump_mac, nv.pump_mac, sizeof(candidate.pump_mac));
     if (!runtime_cfg_valid(&candidate)) return false;
     *out = candidate;
     return true;
@@ -148,6 +159,17 @@ bool tds_mgr_set_water_rom(tds_mgr_t *ctx, bool use_default, const uint8_t rom[8
     return true;
 }
 
+bool tds_mgr_set_pump_mac(tds_mgr_t *ctx, const uint8_t mac[6]) {
+    if (!ctx || !espnow_mac_is_valid_unicast(mac)) return false;
+    if (ctx->cfg.has_pump_mac && memcmp(ctx->cfg.pump_mac, mac, 6U) == 0) {
+        return false; // Unchanged: avoid unnecessary flash erase
+    }
+    ctx->cfg.has_pump_mac = true;
+    memcpy(ctx->cfg.pump_mac, mac, 6U);
+    save_nv_cfg(&ctx->cfg);
+    return true;
+}
+
 void tds_mgr_init(tds_mgr_t *ctx, uint32_t now_ms) {
     if (!ctx) return;
     memset(ctx, 0, sizeof(*ctx));
@@ -159,7 +181,14 @@ void tds_mgr_init(tds_mgr_t *ctx, uint32_t now_ms) {
 
 void tds_mgr_reset_defaults(tds_mgr_t *ctx) {
     if (!ctx) return;
+    bool keep_mac = ctx->cfg.has_pump_mac;
+    uint8_t saved_mac[6] = {0};
+    if (keep_mac) memcpy(saved_mac, ctx->cfg.pump_mac, sizeof(saved_mac));
     load_default_cfg(&ctx->cfg);
+    if (keep_mac) {
+        ctx->cfg.has_pump_mac = true;
+        memcpy(ctx->cfg.pump_mac, saved_mac, sizeof(saved_mac));
+    }
     ctx->st_cnt = 0U;
     ctx->live_valid = false;
     save_nv_cfg(&ctx->cfg);

@@ -288,16 +288,20 @@ Every subsystem initializes, runs, detects faults, and recovers independently wi
 | **`GPIO15`** | Boot Mode Select | `GND` | `10 kΩ` pull-down resistor to `GND` (must be LOW at boot) |
 | **`GPIO4, 5, 12, 13, 14, 16, ADC`** | Unused | Leave unconnected / floating | Not used in production firmware |
 
-### 4.3 ESP-12F / NodeMCU (`node_pump_controller`, `3.3V` Logic) Pinout
+### 4.3 NodeMCU ESP-12F (`node_pump_controller`, `3.3 V` Logic) Pinout
 
-| ESP-12F / NodeMCU Pin | Function / Direction | Connected To | Notes |
-| :--- | :--- | :--- | :--- |
-| **`3V3` / `GND`** | `3.3V` Power & Ground | Regulated `3.3V` supply & common GND | `100 µF` + `100 nF` decoupling |
-| **`GPIO5` (`D1`)** | Digital Output | **Pump Relay Control Input (`IN`)** | Safe `LOW` at boot; polarity set via `PUMP_RELAY_ACTIVE_LOW` |
-| **`GPIO2` (`D4`)** | Digital Output | **Onboard Blue Status LED** (active-low) | `10 kΩ` pull-up to `3.3V` (must be HIGH at boot) |
-| **`CH_PD` (`EN`), `RST`, `GPIO0`** | Control / Boot Mode | `3.3V` via `10 kΩ` pull-ups | Pull `GPIO0` `LOW` only during initial USB flash |
-| **`GPIO15` (`D8`)** | Boot Mode Select | `GND` via `10 kΩ` pull-down | Must be `LOW` at boot |
-| **`TXD` (`GPIO1`), `RXD` (`GPIO3`)** | Unconnected in operation | Used only during initial USB-UART flash | Runtime Serial/UART is completely disabled |
+| NodeMCU Pin | ESP8266 GPIO | Direction | Connected To | Notes / Boot Safety |
+| :--- | :--- | :--- | :--- | :--- |
+| **`A0`** | `ADC0` | Analog Input | 3-Way Mode Switch (`LOW` <= 300 = Auto, `HIGH` >= 720 = Manual) | 20 Hz median-5 + rolling avg + hysteresis |
+| **`D1`** | `GPIO5` | Digital Output | **DC SSR Control Input (`3.3–24 V`)** | Active `HIGH` = ON, `LOW` = OFF; glitch-free boot `LOW` + external `10 kΩ` pull-down |
+| **`D2`** | `GPIO4` | Open-Drain I2C | **INA3221 `SDA`** (`3.3 V`, `0x40..0x43`) | `4.7 kΩ` pull-up to `3.3 V`; glitch-free at boot |
+| **`D5`** | `GPIO14` | Open-Drain I2C | **INA3221 `SCL`** (`3.3 V`) | `4.7 kΩ` pull-up to `3.3 V`; safe at boot |
+| **`D6`** | `GPIO12` | Digital Input | **START Pushbutton** (momentary to GND) | Internal `INPUT_PULLUP`, active-`LOW`, 3 s hold |
+| **`D7`** | `GPIO13` | Digital Input | **STOP Pushbutton** (momentary to GND) | Internal `INPUT_PULLUP`, active-`LOW`, 3 s hold (START+STOP 3 s = fault ACK) |
+| **`D8`** | `GPIO15` | Digital Output | **NMOS Buzzer Gate** | Active `HIGH` = ON; onboard `10 kΩ` pull-down satisfies boot `LOW` strap & keeps buzzer silent at boot |
+| **`D4`** | `GPIO2` | Hardware `UART1 TX` | **8-LED WS2812B Strip `DIN`** (via `330 Ω`) | Hardware FIFO (`NeoPixelBus`), zero IRQ lock; high-Z CMOS input preserves boot `HIGH` strap |
+| **`D0`** | `GPIO16` | Digital Output | NodeMCU Aux Status LED (active-`LOW`) | OTA fast blink / Wi-Fi slow blink / level RX pulse |
+| **`TX`/`RX`** | `GPIO1`/`3` | Unused at runtime | USB flashing only | Runtime UART/Serial completely disabled |
 
 ---
 
@@ -562,23 +566,18 @@ Driven as a pure digital GPIO output (`UART1` TX is never enabled):
 | `/watlvl`: `ep` / `wlvl` | `s` / `0..5 \| null` | Probe-derived tank level (`null` on impossible wet-above-dry anomaly or all-`null` probes) |
 | `/watlvl`: `ulvl` / `mm` | `null` / `mm \| null` | Ultrasonic water-level placeholder (`null`) and live `usonic.mm[0]` distance |
 
-### 8.5 Example JSONL Payload — `water_monitor/node_pump_controller/telemetry`
+### 8.5 Pump Controller Operating Modes, Scheduling, Safety & JSONL MQTT
 
-```json
-{"ep":1795292700,"host":"node_pump_controller.local","ip":"192.168.1.43","rssi":-52,"up":3604,"heap":45280,"lvl":3,"src":"mqtt","seq":901,"pump":0,"mode":"auto","espnow":"ok","mqtt_rx":901,"en_rx":0,"dup":0,"stale":0,"pub_ok":901,"drop":0}
-```
-
-#### ESP-12F Pump Controller Telemetry Field Reference
-| Key | Type / Unit | Description |
-| :--- | :--- | :--- |
-| `ep` / `host` / `ip` / `rssi` | `s` / `string` / `dBm` | Unix epoch, mDNS hostname (`node_pump_controller.local`), IPv4, and RSSI |
-| `up` / `heap` | `s` / `bytes` | 64-bit monotonic uptime and free heap RAM |
-| `lvl` / `src` / `seq` | `0..5` / `string` / `u32` | Active tank level, active source (`"mqtt"`, `"espnow"`, `"none"`), and sequence number |
-| `pump` / `mode` | `0\|1` / `string` | Physical pump relay output state (`0`=OFF, `1`=ON) and control mode (`"auto"`, `"on"`, `"off"`) |
-| `espnow` | `string` | ESP-NOW receiver status (`"ok"`, `"unconfigured"`, `"err"`) |
-| `mqtt_rx` / `en_rx` | `count` | Valid water-level updates accepted from MQTT `/watlvl` vs. ESP-NOW fallback |
-| `dup` / `stale` | `count` | Duplicate sequence frames dropped vs. stale frames (`> 30 s` old) rejected |
-| `pub_ok` / `drop` | `count` | Published pump telemetry frames vs. outbox drops while offline |
+- **Automatic Mode (`A0` LOW):**
+  - **Daily Schedule (`SCHEDULE_HOUR=7`, `SCHEDULE_MINUTE=0`, `SCHEDULE_TZ_OFFSET_S=19800` IST):** At 07:00, skips if `wlvl == 5`, starts pump to fill to `5` if `wlvl <= 4`. Daily completion and `run_in_progress` persist in CRC-16 dirty-flag flash (`nv_store`). If power drops during 07:00 or mid-fill, the controller waits for live level verification after reboot before deciding whether to run/resume—never blindly restarts.
+  - **Level Control:** Starts automatically at `wlvl == 0` (Empty) and stops at `wlvl == 5` (Full). Stops on total link loss (`> 20 s` without MQTT or ESP-NOW).
+- **Manual Mode (`A0` HIGH):**
+  - Explicit START/STOP only (3 s physical button hold or MQTT `pump_on`/`pump_off`). Ignores water levels (`0` and `5`) and ignores the 07:00 schedule.
+- **Always-Active Safety Protections (Auto, Manual & MQTT):**
+  - **30-Minute Continuous Runtime Cutoff (`PUMP_MAX_RUN_MS`):** Forces SSR `LOW`, sounds buzzer alarm, strobes WS2812B red, and latches fault for **3 hours** (`PUMP_FAULT_LOCKOUT_MS`, persisted across brief power drops).
+  - **5-Minute Fill Verification (`PUMP_FILL_CHECK_MS`):** Tank must reach `>= 25%` (`wlvl >= 2`) within 5 minutes of pump start, else forces SSR `LOW` and triggers the same 3-hour fault lockout.
+  - **Manual Fault Reset:** Hold **both START and STOP buttons simultaneously for 3 seconds** (cannot be bypassed over MQTT or by flipping the mode switch).
+- **ESP-NOW Auto-Pairing:** On startup, ESP-12F publishes its STA MAC on retained `water_monitor/node_pump_controller/mac` (JSONL) and transmits `16-byte` CRC-16 `WLVH` ESP-NOW beacons to ESP-07 (`ESPNOW_WATER_MON_MAC` in `.env`). ESP-07 dynamically adds the peer and persists its MAC in dirty-flag EEPROM.
 
 ---
 

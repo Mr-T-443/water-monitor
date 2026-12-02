@@ -149,6 +149,8 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 #define MQTT_TOPIC_WATLVL        MQTT_BASE_TOPIC "/watlvl"
 #define MQTT_TOPIC_ESP8266       MQTT_BASE_TOPIC "/esp8266"
 #define MQTT_TOPIC_CMD           MQTT_BASE_TOPIC "/cmd"
+#define PUMP_NODE_NAME           "node_pump_controller"
+#define MQTT_TOPIC_PUMP_MAC      "water_monitor/" PUMP_NODE_NAME "/mac"
 #define MQTT_LWT_PAYLOAD         "{}\n"
 
 #define MQTT_KEEPALIVE_S         15U

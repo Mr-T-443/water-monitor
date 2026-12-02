@@ -3,8 +3,11 @@
 
 #include "config.h"
 
-#define ESPNOW_PKT_MAGIC    0x574C5631UL    // "WLV1"
-#define ESPNOW_FLAG_MQTT_OK 0x01U
+#define ESPNOW_PKT_MAGIC     0x574C5631UL    // "WLV1" water-level packet
+#define ESPNOW_HELLO_MAGIC   0x574C5648UL    // "WLVH" peer MAC registration beacon
+#define ESPNOW_FLAG_MQTT_OK  0x01U
+#define ESPNOW_ROLE_PUMP_ID  1U
+#define ESPNOW_ROLE_MON_ID   2U
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -15,14 +18,31 @@ typedef struct __attribute__((packed)) {
     uint16_t crc16;
 } watlvl_espnow_pkt_t;
 
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint8_t  node_role;
+    uint8_t  channel;
+    uint8_t  mac[6];
+    uint16_t reserved;
+    uint16_t crc16;
+} espnow_hello_pkt_t;
+
+static_assert(sizeof(watlvl_espnow_pkt_t) == 16U, "watlvl_espnow_pkt_t must be 16 bytes");
+static_assert(sizeof(espnow_hello_pkt_t) == 16U, "espnow_hello_pkt_t must be 16 bytes");
+
 typedef struct {
     uint8_t             peer_mac[6];
+    uint8_t             self_mac[6];
     uint8_t             active_channel;
     bool                configured;
     bool                ready;
     bool                peer_added;
+    bool                hello_acked;
     volatile bool       rx_pending;
     watlvl_espnow_pkt_t rx_mailbox;
+    uint32_t            boot_ms;
+    uint32_t            last_hello_ms;
+    uint32_t            hello_tx_ok;
     uint32_t            rx_bad;
 } espnow_rx_t;
 
@@ -32,12 +52,16 @@ void        espnow_pack_watlvl(watlvl_espnow_pkt_t *pkt, uint32_t seq,
                                uint32_t epoch_s, uint8_t level, bool mqtt_ok);
 bool        espnow_unpack_watlvl(const uint8_t *buf, size_t len,
                                  watlvl_espnow_pkt_t *out);
+void        espnow_pack_hello(espnow_hello_pkt_t *pkt, uint8_t node_role,
+                              uint8_t channel, const uint8_t mac[6]);
+bool        espnow_unpack_hello(const uint8_t *buf, size_t len,
+                                espnow_hello_pkt_t *out);
 const char *espnow_rx_state_name(const espnow_rx_t *ctx);
 bool        espnow_rx_consume(espnow_rx_t *ctx, watlvl_espnow_pkt_t *out);
 
 #ifndef UNIT_TEST_HOST
-void espnow_rx_init(espnow_rx_t *ctx);
-void espnow_rx_sync_channel(espnow_rx_t *ctx, bool wifi_connected);
+void espnow_rx_init(espnow_rx_t *ctx, uint32_t now_ms, const uint8_t *persisted_peer);
+void espnow_rx_poll(espnow_rx_t *ctx, uint32_t now_ms, bool wifi_connected, bool ota_busy);
 #endif
 
 #endif /* ESPNOW_RX_H */
