@@ -58,7 +58,7 @@ static void on_ota_safety_stop(void *arg) {
     pump_ssr_hw_write(false);
     (void)nv_store_commit(&g_nv);
     buzzer_init(&g_buzzer, now_ms);
-    digitalWrite(BUZZER_PIN, LOW);
+    buzzer_poll(&g_buzzer, now_ms, false);
 }
 
 static void on_ota_progress_ui(void *arg) {
@@ -155,9 +155,10 @@ void setup(void) {
     ina3221_hw_init(&g_ina, now_ms);
     status_led_init(&g_led);
 
+    // Initialize Wi-Fi STA before esp_now_init() so WiFi.mode() never resets ESP-NOW
+    wifi_mgr_init(&g_wifi, now_ms);
     espnow_rx_init(&g_espnow, now_ms,
                    g_nv.live.has_peer_mac ? g_nv.live.monitor_mac : nullptr);
-    wifi_mgr_init(&g_wifi, now_ms);
     ota_mgr_init(&g_ota);
     ota_mgr_set_hooks(&g_ota, on_ota_safety_stop, on_ota_progress_ui, nullptr);
     mqtt_mgr_init(&g_mqtt_mgr);
@@ -179,7 +180,7 @@ void loop(void) {
     now_ms = millis();
 
     // 2. Connectivity layers (independent: failure never stalls local control)
-    wifi_mgr_poll(&g_wifi, now_ms);
+    wifi_mgr_poll(&g_wifi, now_ms, ota_mgr_is_busy(&g_ota));
     bool wifi_ok = wifi_mgr_is_connected(&g_wifi);
     ota_mgr_poll(&g_ota, wifi_ok);
     bool ota_busy = ota_mgr_is_busy(&g_ota);
@@ -198,7 +199,7 @@ void loop(void) {
     }
 
     mqtt_mgr_poll(&g_mqtt_mgr, now_ms, g_uptime_ms, wifi_ok, ota_busy,
-                  &g_pump, &g_input, &g_ina, &g_espnow);
+                  &g_pump, &g_input, &g_ina, &g_wifi, &g_espnow);
     now_ms = millis();
     uint8_t mon_mac[6] = {0};
     if (mqtt_mgr_consume_monitor_mac(&g_mqtt_mgr, mon_mac)) {

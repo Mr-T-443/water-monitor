@@ -48,13 +48,16 @@ typedef enum : uint8_t {
 
 #define PUMP_FILL_FLAG_VALID      0x01U
 #define PUMP_FILL_FLAG_EPOCH_SYNC 0x02U
+#define PUMP_FILL_FLAG_LOCKOUT    0x04U
+#define PUMP_FILL_FAULT_SHIFT     4U
+#define PUMP_FILL_FAULT_MASK      0x30U
 
 typedef struct __attribute__((packed)) {
-    uint32_t start_epoch_s;   // UTC epoch when started at level 0 (0 if unsynced)
-    uint32_t end_epoch_s;     // UTC epoch when level 5 completed (0 if unsynced)
+    uint32_t start_epoch_s;   // UTC epoch when run started (0 if unsynced)
+    uint32_t end_epoch_s;     // UTC epoch when level 5 completed or lockout tripped (0 if unsynced)
     uint16_t duration_s;      // Monotonic elapsed seconds ((end_ms - start_ms) / 1000)
     uint8_t  run_reason;      // pump_run_reason_t
-    uint8_t  flags;           // PUMP_FILL_FLAG_*
+    uint8_t  flags;           // PUMP_FILL_FLAG_* + (pump_fault_t << PUMP_FILL_FAULT_SHIFT)
 } pump_fill_log_entry_t;
 
 static_assert(sizeof(pump_fill_log_entry_t) == 12U,
@@ -62,7 +65,8 @@ static_assert(sizeof(pump_fill_log_entry_t) == 12U,
 
 typedef struct {
     uint32_t              day_id;
-    uint16_t              total_count;
+    uint16_t              total_count;    // Total daily completed 0->5 fills
+    uint16_t              lockout_count;  // Total daily safety lockout events
     uint8_t               count;
     uint8_t               head_idx;
     pump_fill_log_entry_t entries[PUMP_FILL_LOG_CAP];

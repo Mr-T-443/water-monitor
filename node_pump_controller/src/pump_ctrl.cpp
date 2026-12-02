@@ -229,6 +229,7 @@ static void fill_hist_check_midnight_reset(pump_ctrl_t *ctx, bool epoch_valid, u
         ctx->fill_hist.count = 0U;
         ctx->fill_hist.head_idx = 0U;
         ctx->fill_hist.total_count = 0U;
+        ctx->fill_hist.lockout_count = 0U;
         ctx->fill_hist.day_id = day_id;
         ctx->fill_hist.dirty = true;
     }
@@ -250,7 +251,11 @@ static void fill_hist_append(pump_fill_hist_t *h, const pump_fill_log_entry_t *e
     h->entries[h->head_idx] = *entry;
     h->head_idx = static_cast<uint8_t>((h->head_idx + 1U) % PUMP_FILL_LOG_CAP);
     if (h->count < PUMP_FILL_LOG_CAP) h->count++;
-    h->total_count++;
+    if ((entry->flags & PUMP_FILL_FLAG_LOCKOUT) != 0U) {
+        h->lockout_count++;
+    } else {
+        h->total_count++;
+    }
     h->dirty = true;
 }
 
@@ -267,6 +272,22 @@ static void record_completed_fill(pump_fill_hist_t *h, uint32_t elapsed_s,
     h->track_active = false;
 }
 
+static void record_lockout_history(pump_ctrl_t *ctx, pump_run_reason_t reason,
+                                   pump_fault_t fault, uint32_t run_s,
+                                   bool epoch_valid, uint32_t epoch_s) {
+    pump_fill_log_entry_t entry{};
+    bool ep_ok = epoch_valid && (epoch_s >= MIN_VALID_EPOCH);
+    entry.end_epoch_s   = ep_ok ? epoch_s : 0UL;
+    entry.start_epoch_s = (ep_ok && epoch_s > run_s) ? (epoch_s - run_s) : 0UL;
+    entry.duration_s    = (run_s > 65535UL) ? 65535U : static_cast<uint16_t>(run_s);
+    entry.run_reason    = static_cast<uint8_t>(reason);
+    uint8_t flt_bits = static_cast<uint8_t>((static_cast<uint8_t>(fault) & 0x03U)
+                                            << PUMP_FILL_FAULT_SHIFT);
+    entry.flags = PUMP_FILL_FLAG_VALID | PUMP_FILL_FLAG_LOCKOUT | flt_bits |
+                  (ep_ok ? PUMP_FILL_FLAG_EPOCH_SYNC : 0U);
+    fill_hist_append(&ctx->fill_hist, &entry);
+}
+
 static void fill_hist_update(pump_ctrl_t *ctx, uint32_t now_ms, bool epoch_valid, uint32_t epoch_s) {
     pump_fill_hist_t *h = &ctx->fill_hist;
     if (!ctx->pump_on || !h->track_active) return;
@@ -274,6 +295,7 @@ static void fill_hist_update(pump_ctrl_t *ctx, uint32_t now_ms, bool epoch_valid
     uint32_t elapsed_s = elapsed_ms_safe(now_ms, h->track_start_ms) / 1000UL;
     if (h->track_start_epoch_s == 0UL && epoch_valid && epoch_s >= MIN_VALID_EPOCH) {
         h->track_start_epoch_s = (epoch_s > elapsed_s) ? (epoch_s - elapsed_s) : 0UL;
+        if (h->track_start_epoch_s >= MIN_VALID_EPOCH) h->dirty = true;
     }
     if (ctx->lvl_valid && ctx->level >= PUMP_AUTO_STOP_LVL) {
         record_completed_fill(h, elapsed_s, epoch_valid, epoch_s);
@@ -336,12 +358,14 @@ static void latch_fault(pump_ctrl_t *ctx, nv_store_t *nv, pump_fault_t fault,
     pump_event_t evt = (fault == PUMP_FAULT_TIMEOUT_30M)
         ? PUMP_EVT_FAULT_30M : PUMP_EVT_FAULT_5M;
     pump_run_reason_t prior_reason = ctx->run_reason;
+    uint32_t run_s = pump_ctrl_current_run_s(ctx, now_ms);
     stop_pump_internal(ctx, now_ms, evt);
     ctx->fault = fault;
     ctx->fault_since_ms = now_ms;
     ctx->fault_until_epoch = epoch_valid ? (epoch_s + (PUMP_FAULT_LOCKOUT_MS / 1000UL)) : 0UL;
     ctx->fault_count++;
     ctx->recovery_pending = false;
+    record_lockout_history(ctx, prior_reason, fault, run_s, epoch_valid, epoch_s);
 
     if (!nv) return;
     if (prior_reason == RUN_REASON_SCHEDULE || prior_reason == RUN_REASON_RECOVERY) {

@@ -298,9 +298,12 @@ static void test_mqtt_jsonl_and_cmd_security(void) {
     ina3221_feed_raw_sample(&ina, 1U, static_cast<uint16_t>(625U << 3),  static_cast<int16_t>(-(2 << 3)));
     espnow_rx_t en{};
     en.self_mac[0] = 0xA4U; en.self_mac[5] = 0x78U;
+    en.rtt_valid = true; en.rtt_0p1ms = 24U;
+    wifi_mgr_t wm{};
+    wm.gw_ping_ok = true; wm.gw_rtt_0p1ms = 17U;
 
     pump_tel_snap_t snap{};
-    snap.pump = &pc; snap.input = &in; snap.ina = &ina; snap.espnow = &en;
+    snap.pump = &pc; snap.input = &in; snap.ina = &ina; snap.espnow = &en; snap.wifi = &wm;
     snap.now_ms = 5000UL; snap.epoch_valid = true; snap.epoch_s = 1796200000UL;
     snap.uptime_s = 120UL; snap.free_heap = 40000UL; snap.rssi = -58L;
     snap.ip[0] = 192U; snap.ip[1] = 168U; snap.ip[2] = 1U; snap.ip[3] = 25U;
@@ -309,6 +312,8 @@ static void test_mqtt_jsonl_and_cmd_security(void) {
     size_t n = mqtt_format_telemetry_jsonl(buf, sizeof(buf), &mgr, &snap);
     assert(n > 100U && n < MQTT_TEL_PAYLOAD_MAX && buf[n - 1U] == '\n');
     assert(strstr(buf, "\"mode\":\"auto\"") != nullptr);
+    assert(strstr(buf, "\"gw_ms\":1.7") != nullptr);
+    assert(strstr(buf, "\"en_rtt\":2.4") != nullptr);
     assert(strstr(buf, INA3221_INVERT_SHUNT
         ? "\"24v\":{\"v\":24.000,\"i\":-40.0,\"w\":-0.960,\"sv\":-4.00}"
         : "\"24v\":{\"v\":24.000,\"i\":40.0,\"w\":0.960,\"sv\":4.00}") != nullptr);
@@ -322,6 +327,7 @@ static void test_mqtt_jsonl_and_cmd_security(void) {
     pc.espnow_rx_ok = UINT32_MAX; pc.dup_drops = UINT32_MAX; pc.stale_drops = UINT32_MAX;
     pc.last_sched_day_id = 99999UL;
     snap.uptime_s = 604800UL; snap.rssi = -100L;
+    wm.gw_rtt_0p1ms = 59999U; en.rtt_0p1ms = 59999U;
     for (uint8_t ch = 0U; ch < 3U; ch++) {
         ina.rail[ch].bus_mv = 32760U; ina.rail[ch].cur_0p1ma = -16380L;
         ina.rail[ch].pwr_mw = -536610L; ina.rail[ch].shunt_0p01mv = -16380;
@@ -544,7 +550,66 @@ static void test_daily_fill_history_and_midnight_reset(void) {
     char fbuf[MQTT_FILL_PAYLOAD_MAX];
     size_t fn = mqtt_format_fill_history_jsonl(fbuf, sizeof(fbuf), &pc, true, t_ep, t_ms);
     assert(fn > 100U && fn < MQTT_FILL_PAYLOAD_MAX && fbuf[fn - 1U] == '\n');
-    assert(strstr(fbuf, "\"cnt\":16,\"tot\":18,\"max\":16") != nullptr);
+    assert(strstr(fbuf, "\"cnt\":16,\"tot\":18,\"lck\":0,\"max\":16") != nullptr);
+
+    // 6. Lockout events recorded alongside fills, reset at midnight, and 16 worst-case lockouts fit buffer
+    nv_store_test_reset();
+    nv_store_init(&nv);
+    pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
+    uint32_t ep7 = kDayStartUtc + 7UL * 3600UL;
+    assert(pump_ctrl_on_mqtt(&pc, 5000UL, ep7, 2U, 100UL, ep7));
+    pump_ctrl_poll(&pc, &nv, 5000UL, true, true, ep7);
+    assert(pump_ctrl_on_mqtt(&pc, 5000UL + PUMP_FILL_CHECK_MS - 1000UL, ep7 + 299UL, 2U, 101UL, ep7 + 299UL));
+    pump_ctrl_poll(&pc, &nv, 5000UL + PUMP_FILL_CHECK_MS, true, true, ep7 + 300UL);
+    assert(pc.fault == PUMP_FAULT_NO_FILL_5M && pc.fill_hist.lockout_count == 1U &&
+           pc.fill_hist.total_count == 0U && pc.fill_hist.count == 1U);
+    assert(pump_ctrl_consume_fill_hist_dirty(&pc));
+    fn = mqtt_format_fill_history_jsonl(fbuf, sizeof(fbuf), &pc, true, ep7 + 300UL, 5000UL + PUMP_FILL_CHECK_MS);
+    assert(fn > 80U && fn < MQTT_FILL_PAYLOAD_MAX);
+    assert(strstr(fbuf, "\"tp\":\"lockout\"") != nullptr && strstr(fbuf, "\"flt\":\"no_fill_5m\"") != nullptr &&
+           strstr(fbuf, "\"rsn\":\"schedule\"") != nullptr && strstr(fbuf, "\"lck\":1") != nullptr);
+
+    // Midnight rollover resets lockout_count too
+    uint32_t ep_next_day = kDayStartUtc + 86400UL + 60UL;
+    pump_ctrl_poll(&pc, &nv, 5000UL + PUMP_FILL_CHECK_MS + 1000UL, true, true, ep_next_day);
+    assert(pc.fill_hist.count == 0U && pc.fill_hist.lockout_count == 0U && pc.fill_hist.total_count == 0U);
+    assert(pc.fill_hist.day_id == pump_ctrl_local_day_id(ep_next_day, nullptr));
+
+    // Late NTP sync backfills active.st and marks fill_hist dirty once
+    nv_store_test_reset();
+    nv_store_init(&nv);
+    pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
+    assert(pump_ctrl_on_mqtt(&pc, 2000UL, 0UL, 0U, 102UL, 0UL));
+    pump_ctrl_poll(&pc, &nv, 2000UL, true, false, 0UL);
+    assert(pc.pump_on && pc.fill_hist.track_active && pc.fill_hist.track_start_epoch_s == 0UL);
+    (void)pump_ctrl_consume_fill_hist_dirty(&pc);
+    assert(pump_ctrl_on_mqtt(&pc, 12000UL, ep7 + 10UL, 0U, 103UL, ep7 + 10UL));
+    pump_ctrl_poll(&pc, &nv, 12000UL, true, true, ep7 + 10UL);
+    assert(pc.fill_hist.track_start_epoch_s == ep7 && pump_ctrl_consume_fill_hist_dirty(&pc));
+
+    // 16 worst-case lockout entries fit cleanly inside MQTT_FILL_PAYLOAD_MAX
+    for (uint8_t k = 0U; k < PUMP_FILL_LOG_CAP; k++) {
+        pump_fill_log_entry_t le{};
+        le.start_epoch_s = ep_next_day + k * 2000UL;
+        le.end_epoch_s   = le.start_epoch_s + 1800UL;
+        le.duration_s    = 1800U;
+        le.run_reason    = RUN_REASON_SCHEDULE;
+        le.flags = PUMP_FILL_FLAG_VALID | PUMP_FILL_FLAG_EPOCH_SYNC | PUMP_FILL_FLAG_LOCKOUT |
+                   static_cast<uint8_t>(PUMP_FAULT_TIMEOUT_30M << PUMP_FILL_FAULT_SHIFT);
+        pc.fill_hist.entries[k] = le;
+    }
+    pc.fill_hist.count = PUMP_FILL_LOG_CAP;
+    pc.fill_hist.lockout_count = PUMP_FILL_LOG_CAP;
+    fn = mqtt_format_fill_history_jsonl(fbuf, sizeof(fbuf), &pc, true, ep_next_day + 40000UL, 500000UL);
+    assert(fn > 1000U && fn < MQTT_FILL_PAYLOAD_MAX && fbuf[fn - 1U] == '\n');
+
+    // Async Wi-Fi ping & WLVD diagnostic packet tests
+    assert(wifi_us_to_0p1ms(1350UL) == 14U && espnow_us_to_0p1ms(2860UL) == 29U);
+    espnow_diag_pkt_t dp{}, dp_out{};
+    espnow_pack_diag(&dp, ESPNOW_DIAG_PONG, ESPNOW_ROLE_PUMP_ID, 99UL, 29U);
+    assert(espnow_unpack_diag(reinterpret_cast<const uint8_t *>(&dp), sizeof(dp), &dp_out));
+    assert(dp_out.kind == ESPNOW_DIAG_PONG && dp_out.token == 99UL &&
+           dp_out.peer_rtt_0p1ms == 29U);
 }
 
 static void test_adversarial_fuzz(void) {

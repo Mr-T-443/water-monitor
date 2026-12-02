@@ -61,6 +61,7 @@ typedef struct {
     const input_mgr_t   *input;
     const ina3221_mgr_t *ina;
     const espnow_rx_t   *espnow;
+    const wifi_mgr_t    *wifi;
     uint32_t             now_ms;
     uint32_t             epoch_s;
     bool                 epoch_valid;
@@ -144,7 +145,7 @@ bool       mqtt_mgr_consume_monitor_mac(mqtt_mgr_t *ctx, uint8_t mac_out[6]);
 void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, uint64_t uptime_ms,
                    bool wifi_connected, bool ota_busy, pump_ctrl_t *pump,
                    const input_mgr_t *input, const ina3221_mgr_t *ina,
-                   const espnow_rx_t *en);
+                   const wifi_mgr_t *wifi, const espnow_rx_t *en);
 void mqtt_mgr_shutdown(mqtt_mgr_t *ctx);
 #endif
 
