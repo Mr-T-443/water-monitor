@@ -134,6 +134,10 @@ bool mqtt_parse_mac_payload(const uint8_t *data, size_t len, uint8_t mac_out[6])
 size_t mqtt_format_watlvl_jsonl(char *out, size_t cap, const watlvl_sample_t *sample,
                                 uint32_t seq, uint32_t epoch_s);
 size_t mqtt_format_mac_jsonl(char *out, size_t cap, const uint8_t mac[6], uint32_t epoch_s);
+size_t mqtt_format_esp_telemetry_jsonl(char *out, size_t cap, uint32_t epoch_s,
+                                       const uint8_t ip[4], int rssi, uint32_t uptime_s,
+                                       uint32_t free_ram, unsigned el,
+                                       const wifi_mgr_t *wifi, const espnow_tx_t *en);
 
 bool mqtt_leo_outbox_push(mqtt_leo_outbox_t *box, const char *jsonl, uint16_t len);
 mqtt_leo_slot_t *mqtt_leo_outbox_peek(mqtt_leo_outbox_t *box);

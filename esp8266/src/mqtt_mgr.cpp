@@ -551,6 +551,49 @@ bool mqtt_mgr_consume_peer_mac(mqtt_mgr_t *ctx, uint8_t mac_out[6]) {
     return true;
 }
 
+static void fmt_opt_0p1ms(char *dst, size_t cap, bool valid, uint16_t tenths) {
+    if (cap < 5U) return;
+    if (valid) {
+        snprintf_P(dst, cap, PSTR("%u.%u"),
+                   static_cast<unsigned>(tenths / 10U),
+                   static_cast<unsigned>(tenths % 10U));
+    } else {
+        memcpy(dst, "null", 5U);
+    }
+}
+
+static const char kEspTelFmt[] PROGMEM =
+    "{\"ep\":%lu,\"host\":\"%s.local\",\"ip\":\"%u.%u.%u.%u\",\"rssi\":%d,"
+    "\"gw_ms\":%s,\"up\":%lu,\"mem\":[%lu,%lu],\"el\":%u,\"en_rtt\":%s}\n";
+
+size_t mqtt_format_esp_telemetry_jsonl(char *out, size_t cap, uint32_t epoch_s,
+                                       const uint8_t ip[4], int rssi, uint32_t uptime_s,
+                                       uint32_t free_ram, unsigned el,
+                                       const wifi_mgr_t *wifi, const espnow_tx_t *en) {
+    if (!out || cap == 0U || !ip) return 0U;
+    uint32_t used_ram = (ESP_DRAM_TOTAL_BYTES > free_ram)
+        ? (ESP_DRAM_TOTAL_BYTES - free_ram) : 0UL;
+    uint16_t gw_rtt = 0U, en_rtt = 0U;
+    bool gw_ok = wifi_mgr_gw_rtt_0p1ms(wifi, &gw_rtt);
+    bool en_ok = espnow_tx_rtt_0p1ms(en, &en_rtt);
+    char gw_s[10], en_rtt_s[10];
+    fmt_opt_0p1ms(gw_s, sizeof(gw_s), gw_ok, gw_rtt);
+    fmt_opt_0p1ms(en_rtt_s, sizeof(en_rtt_s), en_ok, en_rtt);
+
+    int n = snprintf_P(out, cap, kEspTelFmt,
+                       (unsigned long)epoch_s,
+                       DEVICE_HOSTNAME,
+                       (unsigned)ip[0], (unsigned)ip[1], (unsigned)ip[2], (unsigned)ip[3],
+                       rssi,
+                       gw_s,
+                       (unsigned long)uptime_s,
+                       (unsigned long)used_ram,
+                       (unsigned long)free_ram,
+                       el,
+                       en_rtt_s);
+    return (n > 0 && static_cast<size_t>(n) < cap) ? static_cast<size_t>(n) : 0U;
+}
+
 #ifndef UNIT_TEST_HOST
 class FastMqttClient : public espMqttClient {
   public:
@@ -737,20 +780,6 @@ static bool esp_telemetry_due(const mqtt_mgr_t *ctx, uint32_t now_ms) {
            elapsed_ms_safe(now_ms, ctx->last_status_ms) >= MQTT_STATUS_INTERVAL_MS;
 }
 
-static void fmt_opt_0p1ms(char *dst, size_t cap, bool valid, uint16_t tenths) {
-    if (valid) {
-        snprintf_P(dst, cap, PSTR("%u.%u"),
-                   static_cast<unsigned>(tenths / 10U),
-                   static_cast<unsigned>(tenths % 10U));
-    } else {
-        memcpy(dst, "null", 5U);
-    }
-}
-
-static const char kEspTelFmt[] PROGMEM =
-    "{\"ep\":%lu,\"host\":\"%s.local\",\"ip\":\"%u.%u.%u.%u\",\"rssi\":%d,"
-    "\"gw_ms\":%s,\"up\":%lu,\"mem\":[%lu,%lu],\"el\":%u,\"en_rtt\":%s}\n";
-
 static void mqtt_queue_esp_telemetry(mqtt_mgr_t *ctx, uint32_t now_ms,
                                      const wifi_mgr_t *wifi,
                                      const espnow_tx_t *en) {
@@ -760,30 +789,15 @@ static void mqtt_queue_esp_telemetry(mqtt_mgr_t *ctx, uint32_t now_ms,
     uint32_t ep_val = wifi_mgr_get_epoch(&epoch_s) ? epoch_s : 0UL;
     uint32_t up_s = static_cast<uint32_t>(ctx->uptime_ms / 1000ULL);
     uint32_t free_ram = static_cast<uint32_t>(ESP.getFreeHeap());
-    uint32_t used_ram = (ESP_DRAM_TOTAL_BYTES > free_ram)
-        ? (ESP_DRAM_TOTAL_BYTES - free_ram) : 0UL;
     unsigned el = espnow_tx_link_up(en, now_ms) ? 1U : 0U;
-    IPAddress ip = WiFi.localIP();
-
-    uint16_t gw_rtt = 0U, en_rtt = 0U;
-    char gw_s[10], en_rtt_s[10];
-    fmt_opt_0p1ms(gw_s, sizeof(gw_s), wifi_mgr_gw_rtt_0p1ms(wifi, &gw_rtt), gw_rtt);
-    fmt_opt_0p1ms(en_rtt_s, sizeof(en_rtt_s), espnow_tx_rtt_0p1ms(en, &en_rtt), en_rtt);
+    IPAddress ip_addr = WiFi.localIP();
+    const uint8_t ip[4] = { ip_addr[0], ip_addr[1], ip_addr[2], ip_addr[3] };
 
     char buf[MQTT_ESP_PAYLOAD_MAX];
-    int n = snprintf_P(buf, sizeof(buf), kEspTelFmt,
-                       (unsigned long)ep_val,
-                       DEVICE_HOSTNAME,
-                       (unsigned)ip[0], (unsigned)ip[1], (unsigned)ip[2], (unsigned)ip[3],
-                       (int)WiFi.RSSI(),
-                       gw_s,
-                       (unsigned long)up_s,
-                       (unsigned long)used_ram,
-                       (unsigned long)free_ram,
-                       el,
-                       en_rtt_s);
-    if (n > 0 && static_cast<size_t>(n) < sizeof(buf) &&
-        mqtt_esp_outbox_push(&ctx->esp_outbox, buf, static_cast<uint16_t>(n))) {
+    size_t n = mqtt_format_esp_telemetry_jsonl(buf, sizeof(buf), ep_val, ip,
+                                               (int)WiFi.RSSI(), up_s, free_ram,
+                                               el, wifi, en);
+    if (n > 0U && mqtt_esp_outbox_push(&ctx->esp_outbox, buf, static_cast<uint16_t>(n))) {
         ctx->status_sent_once = true;
         ctx->last_status_ms = now_ms;
     }

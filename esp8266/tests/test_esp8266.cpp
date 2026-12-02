@@ -682,10 +682,26 @@ static void test_phase1_and_phase3_audit_regressions(void) {
     diag_raw[10] ^= 0x01U;
     assert(!espnow_unpack_diag(diag_raw, sizeof(diag_raw), &diag_out));
 
-    const char *diag_esp_sample =
-        "{\"ep\":1796200000,\"host\":\"node_water_monitor.local\",\"ip\":\"192.168.1.14\",\"rssi\":-62,"
-        "\"gw_ms\":1.4,\"up\":1507,\"mem\":[39120,42800],\"el\":1,\"en_rtt\":2.6}\n";
-    assert(strlen(diag_esp_sample) < MQTT_ESP_PAYLOAD_MAX);
+    const uint8_t ip[4] = {192U, 168U, 1U, 14U};
+    char tel_buf[MQTT_ESP_PAYLOAD_MAX];
+    size_t tn = mqtt_format_esp_telemetry_jsonl(tel_buf, sizeof(tel_buf), 1796200000UL,
+                                                ip, -62, 1507UL, 42800UL, 1U, &wm, &tx);
+    assert(tn > 0U && tn < MQTT_ESP_PAYLOAD_MAX && tel_buf[tn - 1U] == '\n');
+    assert(strstr(tel_buf, "\"gw_ms\":1.8") != nullptr);
+    assert(strstr(tel_buf, "\"en_rtt\":2.6") != nullptr);
+
+    wm.gw_ping_ok = false;
+    tx.rtt_valid = false;
+    tn = mqtt_format_esp_telemetry_jsonl(tel_buf, sizeof(tel_buf), 1796200000UL,
+                                         ip, -62, 1507UL, 42800UL, 0U, &wm, &tx);
+    assert(tn > 0U && strstr(tel_buf, "\"gw_ms\":null") != nullptr &&
+           strstr(tel_buf, "\"en_rtt\":null") != nullptr);
+
+    wm.gw_ping_ok = true; wm.gw_rtt_0p1ms = 60000U;
+    tx.rtt_valid = true;  tx.rtt_0p1ms = 60000U;
+    tn = mqtt_format_esp_telemetry_jsonl(tel_buf, sizeof(tel_buf), UINT32_MAX,
+                                         ip, -100, UINT32_MAX, ESP_DRAM_TOTAL_BYTES, 1U, &wm, &tx);
+    assert(tn > 0U && tn < MQTT_ESP_PAYLOAD_MAX);
 }
 
 int main(void) {
