@@ -1447,6 +1447,25 @@ static void test_phase3_audit_regressions(void) {
     // T-02 + T-03 + T-04 + T-07 + T-09
     test_phase3_t02_bmp280_fuzz();
     test_phase3_t03_t04_t07_t09();
+
+    // P3-05 / P3-07 / P3-09: Stage-3 worst-case 497 B payload + default ROM CRC8 + boot-silence fault
+    const uint8_t def_rom[8] = DS18B20_ROM_WATER;
+    assert(crc8_maxim(def_rom, 7U) == def_rom[7]);
+
+    uart_init();
+    assert(!uart_has_link_fault(UART_RX_STALE_MS));
+    assert(uart_has_link_fault(UART_RX_STALE_MS + 1UL));
+    const char bad_rx[] = "{\"ep\":1795292700\n"; // Missing closing '}'
+    uart_test_feed_rx(bad_rx, strlen(bad_rx));
+    uart_poll_commands(1000UL, 50UL, &epoch_base, &epoch_synced, &cmd);
+    assert(uart_has_link_fault(UART_RX_STALE_MS + 1000UL));
+
+    // Pre-seed Stage-2 -> Stage-3 gate exact boundary (504 free bytes -> 7 used) with full 497 B tail
+    uart_test_preseed_tx(TX_BUF_SIZE - 1U - 504U);
+    uart_emit_telemetry(&view, &tx_started);
+    assert(tx_started);
+    size_t drained2 = uart_test_drain_tx(tx_out, sizeof(tx_out));
+    assert(drained2 > 1000U && tx_out[drained2 - 2U] == '}' && tx_out[drained2 - 1U] == '\n');
 }
 
 int main(void) {

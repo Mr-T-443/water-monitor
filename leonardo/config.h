@@ -133,7 +133,7 @@
 #define DS18B20_UNPLUG_SCANS    2U          // Evict absent dynamic slot after 2 clean scans
 
 #ifndef DS18B20_ROM_WATER
-#define DS18B20_ROM_WATER       { 0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
+#define DS18B20_ROM_WATER       { 0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8C }
 #endif
 
 /* ============================================================================

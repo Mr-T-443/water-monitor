@@ -180,8 +180,8 @@ size_t uart_test_drain_tx(char *out, size_t cap) {
 #endif
 
 bool uart_has_link_fault(uint32_t now) {
-    if (!rx_ever_seen) return false;
-    return (now - last_rx_ok_ms) > UART_RX_STALE_MS;
+    if (!rx_ever_seen) return now > UART_RX_STALE_MS;
+    return (uint32_t)(now - last_rx_ok_ms) > UART_RX_STALE_MS;
 }
 
 static uint16_t tx_free(void) {
@@ -340,11 +340,17 @@ static bool rx_pop_line(char *dst, uint8_t cap) {
     return false;
 }
 
+static bool rx_line_valid_braces(const char *p) {
+    size_t n = strlen(p);
+    while (n > 0U && (p[n - 1U] == ' ' || p[n - 1U] == '\t')) n--;
+    return n >= 2U && p[0] == '{' && p[n - 1U] == '}';
+}
+
 static bool uart_process_rx_line(const char *line, uint32_t current_uptime_s,
                                  uint32_t *epoch_base, bool *epoch_synced,
                                  uart_cmd_out_t *cmd) {
     const char *p = skip_ws(line);
-    if (*p != '{') return false;
+    if (!rx_line_valid_braces(p)) return false;
 
     bool matched = false;
     uint32_t ep_val = 0;
@@ -725,7 +731,7 @@ void uart_poll_tx(void) {
         tx_ds18b20_section(tx_view.ds);
         tx_flush();
         tx_stage = 2U;
-    } else if (tx_stage == 2U && tx_free() >= 492U) {
+    } else if (tx_stage == 2U && tx_free() >= 504U) {
         tx_emit_tail(&tx_view);
         tx_stage = 0U;
     }
