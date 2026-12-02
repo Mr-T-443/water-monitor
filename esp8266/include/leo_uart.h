@@ -18,6 +18,7 @@ typedef struct {
     bool     wrom_pending;
     bool     wrom_use_default;
     bool     rx_pulse_pending;
+    bool     leo_live_seen;
     uint8_t  wrom_bytes[8];
     bool     probe_wet[PROBE_LEVEL_COUNT];
 } leo_uart_t;

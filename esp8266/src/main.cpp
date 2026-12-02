@@ -19,11 +19,13 @@ static espnow_tx_t  g_espnow;
 static status_led_t g_led;
 static tds_mgr_t    g_tds;
 
-static uint64_t     g_uptime_ms   = 0ULL;
-static uint32_t     g_last_ms     = 0UL;
-static uint32_t     g_last_ep_ms  = 0UL;
-static uint32_t     g_cached_ep_s = 0UL;
-static bool         g_cached_ep_ok = false;
+static uint64_t     g_uptime_ms      = 0ULL;
+static uint32_t     g_last_ms        = 0UL;
+static uint32_t     g_last_ep_ms     = 0UL;
+static uint32_t     g_cached_ep_s    = 0UL;
+static bool         g_cached_ep_ok   = false;
+static bool         g_ep_poll_primed = false;
+static bool         g_boot_wrom_done = false;
 
 static void on_leo_rx_frame(char *jsonl, uint16_t len, uint16_t cap, void *arg) {
     (void)arg;
@@ -79,7 +81,12 @@ static void handle_mqtt_commands(void) {
         (void)tds_mgr_calibrate(&g_tds, tds_ppm, tds_has_t, tds_t_c100);
     }
     if (mqtt_mgr_consume_tds_reset_cmd(&g_mqtt_mgr)) {
+        bool had_custom_wrom = g_tds.cfg.has_custom_wrom;
         tds_mgr_reset_defaults(&g_tds);
+        if (had_custom_wrom) {
+            leo_uart_request_wrom(&g_uart, true, nullptr);
+        }
+        g_boot_wrom_done = true;
     }
     mqtt_cfg_patch_t patch{};
     if (mqtt_mgr_consume_cfg_cmd(&g_mqtt_mgr, &patch)) {
@@ -90,13 +97,18 @@ static void handle_mqtt_commands(void) {
     if (mqtt_mgr_consume_wrom_cmd(&g_mqtt_mgr, &wrom_def, wrom)) {
         (void)tds_mgr_set_water_rom(&g_tds, wrom_def, wrom);
         leo_uart_request_wrom(&g_uart, wrom_def, wrom);
+        g_boot_wrom_done = true;
     }
     uint8_t peer_mac[6] = {0};
     if (mqtt_mgr_consume_peer_mac(&g_mqtt_mgr, peer_mac)) {
         register_pump_peer_mac(peer_mac);
     }
     if (espnow_tx_consume_hello(&g_espnow, peer_mac)) {
-        register_pump_peer_mac(peer_mac);
+        if (!g_tds.cfg.has_pump_mac) {
+            register_pump_peer_mac(peer_mac);
+        } else {
+            (void)espnow_tx_set_peer_mac(&g_espnow, g_tds.cfg.pump_mac);
+        }
     }
 }
 
@@ -123,12 +135,9 @@ void setup(void) {
     status_led_init(&g_led);
     tds_mgr_init(&g_tds, now_ms);
     leo_uart_hw_init(&g_uart);
-    if (g_tds.cfg.has_custom_wrom) {
-        leo_uart_request_wrom(&g_uart, false, g_tds.cfg.water_rom);
-    }
-    wifi_mgr_init(&g_wifi, now_ms);
     espnow_tx_init(&g_espnow,
                    g_tds.cfg.has_pump_mac ? g_tds.cfg.pump_mac : nullptr);
+    wifi_mgr_init(&g_wifi, now_ms);
     ota_mgr_init(&g_ota);
     mqtt_mgr_init(&g_mqtt_mgr);
 
@@ -144,19 +153,26 @@ void loop(void) {
 
     wifi_mgr_poll(&g_wifi, now_ms);
     bool wifi_ok = wifi_mgr_is_connected(&g_wifi);
-    espnow_tx_sync_channel(&g_espnow, wifi_ok);
+    espnow_tx_sync_channel(&g_espnow, wifi_ok, wifi_mgr_is_connecting(&g_wifi));
 
     ota_mgr_poll(&g_ota, wifi_ok);
     bool ota_busy = ota_mgr_is_busy(&g_ota);
 
-    if (!g_cached_ep_ok || (uint32_t)(now_ms - g_last_ep_ms) >= 500UL) {
+    if (!g_ep_poll_primed || elapsed_ms_safe(now_ms, g_last_ep_ms) >= 500UL) {
+        g_ep_poll_primed = true;
         g_last_ep_ms = now_ms;
         g_cached_ep_ok = wifi_mgr_get_epoch(&g_cached_ep_s);
+    }
+    if (!g_boot_wrom_done && g_uart.leo_live_seen) {
+        g_boot_wrom_done = true;
+        if (g_tds.cfg.has_custom_wrom) {
+            leo_uart_request_wrom(&g_uart, false, g_tds.cfg.water_rom);
+        }
     }
     leo_uart_poll(&g_uart, now_ms, g_cached_ep_ok, g_cached_ep_s, ota_busy,
                   on_leo_rx_frame, nullptr);
 
-    mqtt_mgr_poll(&g_mqtt_mgr, now_ms, wifi_ok, ota_busy, &g_espnow);
+    mqtt_mgr_poll(&g_mqtt_mgr, now_ms, g_uptime_ms, wifi_ok, ota_busy, &g_espnow);
     handle_mqtt_commands();
 
     bool rx_pulse = leo_uart_consume_rx_pulse(&g_uart);

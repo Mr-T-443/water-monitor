@@ -31,18 +31,22 @@ static_assert(sizeof(watlvl_espnow_pkt_t) == 16U, "watlvl_espnow_pkt_t must be 1
 static_assert(sizeof(espnow_hello_pkt_t) == 16U, "espnow_hello_pkt_t must be 16 bytes");
 
 typedef struct {
-    uint8_t       peer_mac[6];
-    uint8_t       active_channel;
-    bool          configured;
-    bool          ready;
-    bool          peer_added;
-    bool          link_alive;
-    uint32_t      last_ack_ms;
-    uint32_t      tx_ok;
-    uint32_t      tx_fail;
-    volatile bool hello_pending;
-    uint8_t       hello_mac[6];
-    uint32_t      hello_rx_ok;
+    uint8_t           self_mac[6];
+    uint8_t           peer_mac[6];
+    uint8_t           active_channel;
+    bool              configured;
+    bool              ready;
+    bool              peer_added;
+    volatile bool     link_alive;
+    volatile uint32_t last_ack_ms;
+    volatile uint32_t tx_ok;
+    volatile uint32_t tx_fail;
+    volatile bool     hello_pending;
+    volatile uint8_t  hello_channel;
+    volatile uint8_t  hello_mac[6];
+    volatile uint32_t hello_rx_ok;
+    uint32_t          last_hello_persist_ms;
+    bool              has_persisted_hello;
 } espnow_tx_t;
 
 bool     espnow_mac_is_configured(const uint8_t mac[6]);
@@ -66,7 +70,7 @@ bool     espnow_tx_consume_hello(espnow_tx_t *ctx, uint8_t mac_out[6]);
 #ifndef UNIT_TEST_HOST
 void espnow_tx_init(espnow_tx_t *ctx, const uint8_t *persisted_mac);
 bool espnow_tx_set_peer_mac(espnow_tx_t *ctx, const uint8_t mac[6]);
-void espnow_tx_sync_channel(espnow_tx_t *ctx, bool wifi_connected);
+void espnow_tx_sync_channel(espnow_tx_t *ctx, bool wifi_connected, bool wifi_scanning);
 bool espnow_tx_send_watlvl(espnow_tx_t *ctx, uint32_t seq, uint32_t epoch_s,
                            uint8_t level, bool mqtt_ok);
 #endif

@@ -49,8 +49,10 @@ uint16_t tds_calc_ppm(uint32_t k25, uint16_t r1_ohm, int16_t water_temp_c100,
                       uint16_t alpha_pct10, uint16_t r_lead_ohm);
 
 #ifdef UNIT_TEST_HOST
-void tds_mgr_test_reset_eeprom(void);
-void tds_mgr_test_corrupt_eeprom(void);
+void     tds_mgr_test_reset_eeprom(void);
+void     tds_mgr_test_corrupt_eeprom(void);
+void     tds_mgr_test_corrupt_slot(uint8_t slot);
+uint32_t tds_mgr_test_flash_writes(void);
 #endif
 
 #endif /* TDS_MGR_H */

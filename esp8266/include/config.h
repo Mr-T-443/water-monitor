@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(__has_include)
+#if !defined(UNIT_TEST_HOST) && defined(__has_include)
 #if __has_include("secrets.h")
 #include "secrets.h"
 #endif
@@ -148,6 +148,7 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 #define MQTT_TOPIC_LEONARDO      MQTT_BASE_TOPIC "/leonardo"
 #define MQTT_TOPIC_WATLVL        MQTT_BASE_TOPIC "/watlvl"
 #define MQTT_TOPIC_ESP8266       MQTT_BASE_TOPIC "/esp8266"
+#define MQTT_TOPIC_MAC           MQTT_BASE_TOPIC "/mac"
 #define MQTT_TOPIC_CMD           MQTT_BASE_TOPIC "/cmd"
 #define PUMP_NODE_NAME           "node_pump_controller"
 #define MQTT_TOPIC_PUMP_MAC      "water_monitor/" PUMP_NODE_NAME "/mac"
@@ -160,11 +161,12 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 #define MQTT_RECONNECT_MIN_MS    1000UL     // Initial reconnect backoff after full cycle
 #define MQTT_RECONNECT_MAX_MS    30000UL    // Capped reconnect backoff (30 s)
 #define MQTT_STATUS_INTERVAL_MS  4000UL     // ESP-07 JSONL telemetry period (4 s, matches Leonardo)
+#define MQTT_PUBLISH_RETRY_MS    50UL       // Pacing delay between publish retries
 #define MQTT_PUBLISH_MAX_RETRIES 3U         // Max publish retries per slot before drop
 #define MQTT_LEO_OUTBOX_SLOTS    2U         // Isolated static slots for Leonardo JSONL frames
-#define MQTT_LEO_PAYLOAD_MAX     1088U      // Max Leonardo JSONL line length (water + 5 ROMs + ra + TDS)
+#define MQTT_LEO_PAYLOAD_MAX     1104U      // Max Leonardo JSONL line length (water + 5 ROMs + ra + TDS)
 #define MQTT_WATLVL_OUTBOX_SLOTS 2U         // Isolated static slots for /watlvl JSONL frames
-#define MQTT_WATLVL_PAYLOAD_MAX  80U        // Max /watlvl JSONL line length (incl. newline)
+#define MQTT_WATLVL_PAYLOAD_MAX  96U        // Max /watlvl JSONL line length (incl. seq + newline)
 #define MQTT_ESP_OUTBOX_SLOTS    2U         // Isolated static slots for ESP-07 JSONL telemetry
 #define MQTT_ESP_PAYLOAD_MAX     160U       // Max compact ESP-07 JSONL telemetry line length
 #define ESP_DRAM_TOTAL_BYTES     81920UL    // ESP8266 80 KB DRAM total
@@ -181,6 +183,7 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 #define ESP_CFG_ULVL_FULL_MM     0U         // Full tank ultrasonic distance (0 = disabled -> null)
 #define TDS_R_MIN_OHM            40UL       // Physical lower water R1 bound (Ohms)
 #define TDS_R_MAX_OHM            15000UL    // Physical upper water R1 bound (Ohms)
+#define TDS_K25_MAX              450000000UL // Max calibrated k25 ceiling across full range
 #define TDS_T_MIN_C100           (-1000)    // -10.00 C minimum valid water temp
 #define TDS_T_MAX_C100           8500       // +85.00 C maximum valid water temp
 #define TDS_MAX_PPM              9999U      // Upper sanity cap for TDS output
@@ -194,6 +197,7 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 #define ESPNOW_ENABLED           1
 #define ESPNOW_WIFI_CHANNEL      1U         // Shared fallback radio channel when Wi-Fi AP is down
 #define ESPNOW_LINK_STALE_MS     12000UL    // Mark ESP-NOW link down if no peer ACK for 12 s
+#define ESPNOW_HELLO_COOLDOWN_MS 3600000UL  // Rate limit auto-persisted peer MAC writes (1 h)
 #ifndef ESPNOW_PEER_MAC
 #define ESPNOW_PEER_MAC          { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
 #endif
@@ -205,8 +209,9 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
  * ========================================================================== */
 #define LEO_UART_BAUD           38400UL     // Matches Leonardo UART_UBRR=51 (38400 bps, BSS138-safe)
 #define LEO_UART_RX_HW_BUF      1536U       // Hardware UART0 RX ring buffer size
-#define LEO_LINE_BUF_CAP        1088U       // Holds worst-case 6-DS18B20 + ra JSONL frame + TDS splice
-#define LEO_EPOCH_SYNC_MS       5000UL      // Send {"ep":...} every 5 s (Leo stale = 30 s)
+#define LEO_LINE_BUF_CAP        1104U       // Holds worst-case 6-DS18B20 + ra JSONL frame + TDS splice
+#define LEO_EPOCH_SYNC_MS       5000UL      // Send {"ep":...} every 5 s (Leo stale = 60 s)
+#define LEO_UART_RX_BATCH_CAP   256U        // Cap bytes processed per loop() tick for WDT/MQTT safety
 
 /* ============================================================================
  * 7. ONBOARD STATUS LED (GPIO2 Digital Output — UART1 TX Never Enabled)
@@ -221,7 +226,12 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 /* ============================================================================
  * 8. WATCHDOG, UPTIME RESTART & SYSTEM TIMING
  * ========================================================================== */
-#define ESP_WDT_TIMEOUT_MS      4000U       // 4 s hardware watchdog timeout
+#define ESP_WDT_TIMEOUT_MS      4000U       // Core arg ignored on NonOS SDK (actual SW WDT ~3.2 s, HW ~8.2 s)
 #define ESP_REBOOT_UPTIME_S     604800UL    // Mandatory auto-restart at 7 days uptime (7 * 86400 s)
+
+static inline uint32_t elapsed_ms_safe(uint32_t now_ms, uint32_t since_ms) {
+    int32_t diff = (int32_t)(now_ms - since_ms);
+    return (diff > 0) ? (uint32_t)diff : 0UL;
+}
 
 #endif /* ESP8266_CONFIG_H */

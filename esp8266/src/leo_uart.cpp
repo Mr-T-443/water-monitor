@@ -161,9 +161,37 @@ static bool parse_probes_adc_array(const char *p, const char *end,
     return p < end && *p == ']';
 }
 
+static const char *advance_json_str(const char *p, const char *end) {
+    p++;
+    while (p < end) {
+        if (*p == '\\' && (p + 1) < end) { p += 2; continue; }
+        if (*p == '"') return p + 1;
+        p++;
+    }
+    return end;
+}
+
+static bool find_object_bounds(const char *after_colon, const char *end,
+                               const char **obj_start, const char **obj_end) {
+    const char *p = skip_ws_bounded(after_colon, end);
+    if (p >= end || *p != '{') return false;
+    const char *start = p++;
+    int depth = 1;
+    while (p < end && depth > 0) {
+        if (*p == '"') { p = advance_json_str(p, end); continue; }
+        if (*p == '{') depth++;
+        else if (*p == '}') depth--;
+        p++;
+    }
+    if (depth != 0) return false;
+    *obj_start = start;
+    *obj_end = p;
+    return true;
+}
+
 static bool eval_probe_wet(bool prev_wet, int16_t adc,
                            uint16_t wet_on_adc, uint16_t wet_off_adc) {
-    if (adc < 0) return prev_wet;
+    if (adc < 0) return false;
     if (prev_wet) return adc <= (int16_t)wet_off_adc;
     return adc < (int16_t)wet_on_adc;
 }
@@ -172,12 +200,15 @@ static bool compute_schmitt_level(leo_uart_t *ctx,
                                   const int16_t adc[PROBE_LEVEL_COUNT],
                                   uint16_t wet_on_adc, uint16_t wet_off_adc,
                                   uint8_t *lvl_out) {
-    bool any_valid = false;
+    bool all_valid = true;
     for (uint8_t i = 0U; i < PROBE_LEVEL_COUNT; i++) {
-        if (adc[i] >= 0) any_valid = true;
-        ctx->probe_wet[i] = eval_probe_wet(ctx->probe_wet[i], adc[i], wet_on_adc, wet_off_adc);
+        if (adc[i] < 0) {
+            all_valid = false;
+        } else {
+            ctx->probe_wet[i] = eval_probe_wet(ctx->probe_wet[i], adc[i], wet_on_adc, wet_off_adc);
+        }
     }
-    if (!any_valid) return false;
+    if (!all_valid) return false;
 
     uint8_t contig = 0U;
     bool seen_dry = false;
@@ -198,12 +229,13 @@ static bool extract_probes_wlvl(leo_uart_t *ctx, const char *jsonl,
                                 uint16_t wet_off_adc, bool *has_wlvl, uint8_t *wlvl) {
     *has_wlvl = false;
     const char *prb = find_subseq(jsonl, (size_t)(end - jsonl), "\"probes\":", 9U);
-    if (!prb) return false;
-    const char *adc_key = find_subseq(prb, (size_t)(end - prb), "\"adc\":", 6U);
+    const char *prb_s = nullptr, *prb_e = nullptr;
+    if (!prb || !find_object_bounds(prb + 9U, end, &prb_s, &prb_e)) return false;
+    const char *adc_key = find_subseq(prb_s, (size_t)(prb_e - prb_s), "\"adc\":", 6U);
     if (!adc_key) return false;
 
     int16_t adc[PROBE_LEVEL_COUNT];
-    if (!parse_probes_adc_array(adc_key + 6U, end, adc)) return false;
+    if (!parse_probes_adc_array(adc_key + 6U, prb_e, adc)) return false;
     *has_wlvl = compute_schmitt_level(ctx, adc, wet_on_adc, wet_off_adc, wlvl);
     return true;
 }
@@ -212,22 +244,27 @@ static bool is_json_null(const char *p, const char *end) {
     return (size_t)(end - p) >= 4U && memcmp(p, "null", 4U) == 0;
 }
 
+static bool parse_first_u16_array_elem(const char *p, const char *end, uint16_t *out) {
+    if (p >= end || *p != '[') return false;
+    p = skip_ws_bounded(p + 1, end);
+    if (!parse_u16_bounded(&p, end, 65535U, out)) return false;
+    p = skip_ws_bounded(p, end);
+    return (p < end) && (*p == ',' || *p == ']');
+}
+
 static bool extract_usonic_mm(const char *jsonl, const char *end,
                               bool *has_mm, uint16_t *mm_out) {
     *has_mm = false;
     const char *us = find_subseq(jsonl, (size_t)(end - jsonl), "\"usonic\":", 9U);
-    if (!us) return false;
-    const char *mm_key = find_subseq(us, (size_t)(end - us), "\"mm\":", 5U);
+    const char *us_s = nullptr, *us_e = nullptr;
+    if (!us || !find_object_bounds(us + 9U, end, &us_s, &us_e)) return false;
+    const char *mm_key = find_subseq(us_s, (size_t)(us_e - us_s), "\"mm\":", 5U);
     if (!mm_key) return false;
 
-    const char *p = skip_ws_bounded(mm_key + 5U, end);
-    if (is_json_null(p, end)) return true;
-    if (p >= end || *p != '[') return false;
-    p = skip_ws_bounded(p + 1, end);
+    const char *p = skip_ws_bounded(mm_key + 5U, us_e);
+    if (is_json_null(p, us_e)) return true;
     uint16_t val = 0U;
-    if (!parse_u16_bounded(&p, end, 65535U, &val)) return false;
-    p = skip_ws_bounded(p, end);
-    if (p >= end || (*p != ',' && *p != ']')) return false;
+    if (!parse_first_u16_array_elem(p, us_e, &val)) return false;
     *has_mm = true;
     *mm_out = val;
     return true;
@@ -258,10 +295,29 @@ bool leo_uart_extract_watlvl(leo_uart_t *ctx, const char *jsonl, uint16_t len,
     return got_prb || got_us;
 }
 
-static bool is_valid_json_line(const char *line, uint16_t len) {
-    if (len < 2U) return false;
-    if (line[0] != '{' || line[len - 1U] != '}') return false;
+static bool json_brace_step(char ch, int *depth, bool at_end) {
+    if (ch == '{') {
+        (*depth)++;
+        return true;
+    }
+    if (ch == '}') {
+        (*depth)--;
+        return (*depth >= 0) && (*depth > 0 || at_end);
+    }
     return true;
+}
+
+static bool is_valid_json_line(const char *line, uint16_t len) {
+    if (len < 6U || line[0] != '{' || line[len - 1U] != '}') return false;
+    const char *end = line + len;
+    const char *p = line;
+    int depth = 0;
+    while (p < end) {
+        if (*p == '"') { p = advance_json_str(p, end); continue; }
+        if (!json_brace_step(*p, &depth, (p + 1) == end)) return false;
+        p++;
+    }
+    return depth == 0 && find_subseq(line, len, "\"ep\":", 5U) != nullptr;
 }
 
 static bool commit_rx_line(leo_uart_t *ctx) {
@@ -283,6 +339,7 @@ static bool commit_rx_line(leo_uart_t *ctx) {
     ctx->last_frame_len = (uint16_t)(len + 1U);
     ctx->frames_ok++;
     ctx->rx_pulse_pending = true;
+    ctx->leo_live_seen = true;
     return true;
 }
 
@@ -314,7 +371,7 @@ static size_t try_format_reboot_cmd(leo_uart_t *ctx, char *out_buf, size_t out_c
 static size_t try_format_epoch_cmd(leo_uart_t *ctx, uint32_t now_ms, bool epoch_valid,
                                    uint32_t epoch_s, char *out_buf, size_t out_cap) {
     if (!epoch_valid || epoch_s < MIN_VALID_EPOCH) return 0U;
-    if (ctx->ep_ever_sent && (uint32_t)(now_ms - ctx->last_ep_tx_ms) < LEO_EPOCH_SYNC_MS) {
+    if (ctx->ep_ever_sent && elapsed_ms_safe(now_ms, ctx->last_ep_tx_ms) < LEO_EPOCH_SYNC_MS) {
         return 0U;
     }
     int n = snprintf_P(out_buf, out_cap, PSTR("{\"ep\":%lu}\n"), (unsigned long)epoch_s);
@@ -364,11 +421,14 @@ void leo_uart_hw_init(leo_uart_t *ctx) {
 void leo_uart_poll(leo_uart_t *ctx, uint32_t now_ms, bool epoch_valid,
                    uint32_t epoch_s, bool ota_busy,
                    leo_rx_frame_cb_t on_frame, void *cb_arg) {
-    while (Serial.available() > 0) {
+    uint16_t budget = LEO_UART_RX_BATCH_CAP;
+    while (budget > 0U && Serial.available() > 0) {
         int raw = Serial.read();
         if (raw < 0) break;
+        budget--;
         if (leo_uart_feed_byte(ctx, (char)raw, now_ms) && on_frame) {
             on_frame(ctx->rx_line, ctx->last_frame_len, (uint16_t)sizeof(ctx->rx_line), cb_arg);
+            break; // Process at most 1 full frame per loop() tick for WDT/MQTT responsiveness
         }
     }
 

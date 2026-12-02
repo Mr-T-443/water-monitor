@@ -124,16 +124,26 @@ bool espnow_unpack_hello(const uint8_t *buf, size_t len,
     return true;
 }
 
+static void copy_mac_from_vol(uint8_t dst[6], const volatile uint8_t src[6]) {
+    for (uint8_t i = 0U; i < 6U; i++) dst[i] = src[i];
+}
+
+#ifndef UNIT_TEST_HOST
+static void copy_mac_to_vol(volatile uint8_t dst[6], const uint8_t src[6]) {
+    for (uint8_t i = 0U; i < 6U; i++) dst[i] = src[i];
+}
+#endif
+
 bool espnow_tx_link_up(const espnow_tx_t *ctx, uint32_t now_ms) {
     if (!ctx || !ctx->configured || !ctx->ready || !ctx->peer_added || !ctx->link_alive) {
         return false;
     }
-    return (uint32_t)(now_ms - ctx->last_ack_ms) <= ESPNOW_LINK_STALE_MS;
+    return elapsed_ms_safe(now_ms, ctx->last_ack_ms) <= ESPNOW_LINK_STALE_MS;
 }
 
 bool espnow_tx_consume_hello(espnow_tx_t *ctx, uint8_t mac_out[6]) {
     if (!ctx || !mac_out || !ctx->hello_pending) return false;
-    memcpy(mac_out, ctx->hello_mac, 6U);
+    copy_mac_from_vol(mac_out, ctx->hello_mac);
     ctx->hello_pending = false;
     return true;
 }
@@ -155,14 +165,15 @@ static void on_espnow_sent(uint8_t *mac, uint8_t status) {
 }
 
 static void on_espnow_recv(uint8_t *mac, uint8_t *data, uint8_t len) {
-    (void)mac;
-    if (!g_espnow_ctx || !data) return;
+    if (!g_espnow_ctx || !mac || !data) return;
+    if (!espnow_mac_is_valid_unicast(mac)) return;
     espnow_hello_pkt_t hello;
     if (!espnow_unpack_hello(data, (size_t)len, &hello)) return;
-    if (hello.node_role != ESPNOW_ROLE_PUMP_ID) return;
+    if (hello.node_role != ESPNOW_ROLE_PUMP_ID || memcmp(mac, hello.mac, 6U) != 0) return;
     g_espnow_ctx->hello_rx_ok++;
     if (!g_espnow_ctx->hello_pending) {
-        memcpy(g_espnow_ctx->hello_mac, hello.mac, 6U);
+        copy_mac_to_vol(g_espnow_ctx->hello_mac, hello.mac);
+        g_espnow_ctx->hello_channel = hello.channel;
         g_espnow_ctx->hello_pending = true;
     }
 }
@@ -198,6 +209,7 @@ void espnow_tx_init(espnow_tx_t *ctx, const uint8_t *persisted_mac) {
     g_espnow_ctx = ctx;
 
 #if ESPNOW_ENABLED
+    (void)wifi_get_macaddr(STATION_IF, ctx->self_mac);
     wifi_set_channel(ESPNOW_WIFI_CHANNEL);
     ctx->active_channel = ESPNOW_WIFI_CHANNEL;
     if (esp_now_init() != 0) return;
@@ -230,9 +242,9 @@ static uint8_t resolve_radio_channel(bool wifi_connected) {
 #endif
 }
 
-void espnow_tx_sync_channel(espnow_tx_t *ctx, bool wifi_connected) {
+void espnow_tx_sync_channel(espnow_tx_t *ctx, bool wifi_connected, bool wifi_scanning) {
 #if ESPNOW_ENABLED
-    if (!ctx || !ctx->ready) return;
+    if (!ctx || !ctx->ready || wifi_scanning) return;
     uint8_t target_ch = resolve_radio_channel(wifi_connected);
     if (!wifi_connected && wifi_get_channel() != target_ch) {
         wifi_set_channel(target_ch);
@@ -244,6 +256,7 @@ void espnow_tx_sync_channel(espnow_tx_t *ctx, bool wifi_connected) {
 #else
     (void)ctx;
     (void)wifi_connected;
+    (void)wifi_scanning;
 #endif
 }
 

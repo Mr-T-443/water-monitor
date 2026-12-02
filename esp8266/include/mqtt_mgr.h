@@ -91,12 +91,15 @@ typedef struct {
     uint32_t             state_since_ms;
     uint32_t             backoff_ms;
     uint32_t             last_status_ms;
-    uint32_t             last_poll_ms;
+    uint32_t             last_pub_fail_ms;
     uint64_t             uptime_ms;
     uint32_t             connect_failures;
     uint32_t             resolved_ipv4;
     bool                 dns_done;
     bool                 dns_ok;
+    bool                 sub_cmd_ok;
+    bool                 sub_mac_ok;
+    bool                 mac_pub_pending;
     bool                 status_sent_once;
     bool                 cmd_restart_pending;
     bool                 cmd_tds_cal_pending;
@@ -129,7 +132,8 @@ bool mqtt_parse_wrom_cmd(const uint8_t *data, size_t len,
                          bool *use_default_out, uint8_t rom_out[8]);
 bool mqtt_parse_mac_payload(const uint8_t *data, size_t len, uint8_t mac_out[6]);
 size_t mqtt_format_watlvl_jsonl(char *out, size_t cap, const watlvl_sample_t *sample,
-                                uint32_t epoch_s);
+                                uint32_t seq, uint32_t epoch_s);
+size_t mqtt_format_mac_jsonl(char *out, size_t cap, const uint8_t mac[6], uint32_t epoch_s);
 
 bool mqtt_leo_outbox_push(mqtt_leo_outbox_t *box, const char *jsonl, uint16_t len);
 mqtt_leo_slot_t *mqtt_leo_outbox_peek(mqtt_leo_outbox_t *box);
@@ -159,8 +163,8 @@ bool mqtt_mgr_consume_wrom_cmd(mqtt_mgr_t *ctx, bool *use_default_out,
 bool mqtt_mgr_consume_peer_mac(mqtt_mgr_t *ctx, uint8_t mac_out[6]);
 
 #ifndef UNIT_TEST_HOST
-void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, bool wifi_connected,
-                   bool ota_busy, const espnow_tx_t *en);
+void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, uint64_t uptime_ms,
+                   bool wifi_connected, bool ota_busy, const espnow_tx_t *en);
 void mqtt_mgr_shutdown(mqtt_mgr_t *ctx);
 #endif
 
