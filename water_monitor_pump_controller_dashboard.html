@@ -1015,11 +1015,11 @@
         </div>
       </div>
 
-      <!-- Daily Tank Fill History (0 -> 5, RAM Ring, Resets 12:00 AM IST) -->
+      <!-- Daily Tank Fill & Lockout History (0 -> 5 fills & safety lockouts, RAM Ring, Resets 12:00 AM IST) -->
       <div class="card mt-16">
         <div class="card-header">
           <div class="flex-row">
-            <div class="card-title">Daily Tank Fill History (Level 0 &rarr; 5)</div>
+            <div class="card-title">Daily Tank Fill &amp; Lockout History (Level 0 &rarr; 5)</div>
             <span class="badge badge-neutral">Resets 12:00 AM IST</span>
             <span id="fillHistCountBadge" class="badge badge-cyan mono">0 fills</span>
           </div>
@@ -1038,6 +1038,7 @@
             <thead>
               <tr>
                 <th>#</th>
+                <th>Event</th>
                 <th>Reason</th>
                 <th>Start (IST)</th>
                 <th>End (IST)</th>
@@ -1046,7 +1047,7 @@
               </tr>
             </thead>
             <tbody id="tbodyFillHist">
-              <tr><td colspan="6" class="hint" style="text-align:center; padding:12px;">No completed 0 &rarr; 5 fills recorded today yet.</td></tr>
+              <tr><td colspan="7" class="hint" style="text-align:center; padding:12px;">No completed 0 &rarr; 5 fills or lockouts recorded today yet.</td></tr>
             </tbody>
           </table>
         </div>
@@ -1232,9 +1233,9 @@
           </div>
           <div class="mini-stat-grid">
             <div class="mini-stat"><div class="mini-stat-label">Host / IP</div><div id="espHostIp" class="hint mono" style="color:var(--text-primary); font-weight:600; margin-top:3px;">--</div></div>
-            <div class="mini-stat"><div class="mini-stat-label">Wi-Fi RSSI</div><div id="espRssi" class="mini-stat-val mono">-- dBm</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Wi-Fi RSSI / GW Ping</div><div id="espRssi" class="mini-stat-val mono">-- dBm</div></div>
             <div class="mini-stat"><div class="mini-stat-label">Uptime</div><div id="espUp" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
-            <div class="mini-stat"><div class="mini-stat-label">ESP-NOW Link</div><div id="espLink" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">ESP-NOW Link / RTT</div><div id="espLink" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
           </div>
           <div>
             <div class="flex-between hint mono"><span>DRAM (81,920 B)</span><span id="espMemText">--</span></div>
@@ -1270,8 +1271,8 @@
           </div>
           <div class="mini-stat-grid">
             <div class="mini-stat"><div class="mini-stat-label">Host / IP / MAC</div><div id="pumpHostIp" class="hint mono" style="color:var(--text-primary); font-weight:600; margin-top:3px;">--</div></div>
-            <div class="mini-stat"><div class="mini-stat-label">Wi-Fi RSSI / ADC</div><div id="pumpRssi2" class="mini-stat-val mono">-- dBm</div></div>
-            <div class="mini-stat"><div class="mini-stat-label">RX (MQTT / EN / ACK)</div><div id="pumpRx" class="mini-stat-val mono" style="font-size:14px;">-- / -- / --</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Wi-Fi RSSI / GW / ADC</div><div id="pumpRssi2" class="mini-stat-val mono">-- dBm</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">RX (MQTT / EN / RTT / ACK)</div><div id="pumpRx" class="mini-stat-val mono" style="font-size:14px;">-- / -- / --</div></div>
             <div class="mini-stat"><div class="mini-stat-label">Dup / Stale / Drop</div><div id="pumpDrops" class="mini-stat-val mono" style="font-size:14px;">-- / -- / --</div></div>
             <div class="mini-stat"><div class="mini-stat-label">Schedule Day / Rec</div><div id="pumpSched" class="mini-stat-val mono" style="font-size:14px;">-- / --</div></div>
             <div class="mini-stat"><div class="mini-stat-label">Faults / Lockout</div><div id="pumpFaultStat" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
@@ -2317,19 +2318,23 @@
           ? `Manual mode active (A0 ADC ${d.adc ?? "--"}): START/STOP enabled.`
           : `Auto mode active (A0 ADC ${d.adc ?? "--"}): switch A0 to MANUAL to remote-start; STOP works anytime.`;
 
+        const fmtRttMs = (v) => (typeof v === "number" && Number.isFinite(v)) ? `${v.toFixed(1)} ms` : "-- ms";
+        const rssiTxt = typeof d.rssi === "number" ? `${d.rssi} dBm` : "--";
+        const gwTxt = fmtRttMs(d.gw_ms);
+        const enRttTxt = fmtRttMs(d.en_rtt);
         $("ovPumpLvl").textContent = typeof d.lvl === "number" ? `${d.lvl} / 5 (${d.lvl * 20}%)` : "null (Fail-safe)";
         $("ovPumpSeq").textContent = fmtInt(d.seq);
-        $("ovPumpRssi").textContent = typeof d.rssi === "number" ? `${d.rssi} dBm` : "--";
+        $("ovPumpRssi").textContent = `${rssiTxt} • GW ${gwTxt} • EN ${enRttTxt}`;
         $("ovPumpUp").textContent = fmtUptime(d.up);
 
         // Sensors tab Pump Health card
         const macStr = d.mac || (state.pumpMac && state.pumpMac.mac) || "--";
         $("pumpHostIp").textContent = `${d.host || "--"} (${d.ip || "--"}) • ${macStr}`;
-        $("pumpRssi2").textContent = `${typeof d.rssi === "number" ? d.rssi : "--"} dBm / ADC ${d.adc ?? "--"}`;
+        $("pumpRssi2").textContent = `${rssiTxt} / GW ${gwTxt} / ADC ${d.adc ?? "--"}`;
         const mrx = typeof d.mrx === "number" ? d.mrx : d.mqtt_rx;
         const erx = typeof d.erx === "number" ? d.erx : d.en_rx;
         const pok = typeof d.pok === "number" ? d.pok : d.pub_ok;
-        $("pumpRx").textContent = `${fmtInt(mrx)} / ${fmtInt(erx)} / ${enAck}`;
+        $("pumpRx").textContent = `${fmtInt(mrx)} / ${fmtInt(erx)} / ${enRttTxt} / ${enAck}`;
         $("pumpDrops").textContent = `${fmtInt(d.dup)} / ${fmtInt(d.stale)} / ${fmtInt(d.drop)}`;
         $("pumpSched").textContent = `${d.sched_day ?? 0} / ${d.rec ? "PENDING" : "OK"}`;
         $("pumpFaultStat").textContent = `${fmtInt(d.flt_cnt)} / ${hasFault ? fmtDurS(d.flt_rem) : "None"}`;
@@ -2376,13 +2381,15 @@
           $("fillHistCountBadge").textContent = "0 fills";
           $("fillHistMeta").textContent = "Day: -- • Min/Avg/Max: --";
           $("fillHistActiveBanner").classList.add("hidden");
-          tbody.innerHTML = `<tr><td colspan="6" class="hint" style="text-align:center; padding:12px;">Waiting for on-demand fill history...</td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="7" class="hint" style="text-align:center; padding:12px;">Waiting for on-demand fill history...</td></tr>`;
           return;
         }
 
         const logs = Array.isArray(fh.logs) ? fh.logs : [];
-        const tot = typeof fh.tot === "number" ? fh.tot : logs.length;
-        $("fillHistCountBadge").textContent = `${tot} fill${tot === 1 ? "" : "s"}`;
+        const tot = typeof fh.tot === "number" ? fh.tot : logs.filter(e => e.tp !== "lockout").length;
+        const lck = typeof fh.lck === "number" ? fh.lck : logs.filter(e => e.tp === "lockout").length;
+        const lckSuffix = lck > 0 ? ` • ${lck} lockout${lck === 1 ? "" : "s"}` : "";
+        $("fillHistCountBadge").textContent = `${tot} fill${tot === 1 ? "" : "s"}${lckSuffix}`;
 
         if (fh.active && typeof fh.active === "object") {
           const rsn = String(fh.active.rsn || "none").toUpperCase();
@@ -2393,23 +2400,30 @@
           $("fillHistActiveBanner").classList.add("hidden");
         }
 
-        const durs = logs.map(e => e.dur).filter(v => typeof v === "number" && Number.isFinite(v));
-        const stats = durs.length
-          ? `Min ${fmtDurS(Math.min(...durs))} / Avg ${fmtDurS(Math.round(durs.reduce((a, b) => a + b, 0) / durs.length))} / Max ${fmtDurS(Math.max(...durs))}`
+        const fillDurs = logs.filter(e => e.tp !== "lockout")
+          .map(e => e.dur)
+          .filter(v => typeof v === "number" && Number.isFinite(v));
+        const stats = fillDurs.length
+          ? `Min ${fmtDurS(Math.min(...fillDurs))} / Avg ${fmtDurS(Math.round(fillDurs.reduce((a, b) => a + b, 0) / fillDurs.length))} / Max ${fmtDurS(Math.max(...fillDurs))}`
           : "Min/Avg/Max: --";
         const dayStr = fmtDayIdIst(fh.day);
-        const capHint = tot > logs.length ? ` (showing latest ${logs.length}/${fh.max || 16})` : "";
+        const totalEvts = tot + lck;
+        const capHint = totalEvts > logs.length ? ` (showing latest ${logs.length}/${fh.max || 16})` : "";
         $("fillHistMeta").textContent = `Date (IST): ${dayStr}${capHint} • ${stats}`;
 
         if (logs.length === 0) {
-          tbody.innerHTML = `<tr><td colspan="6" class="hint" style="text-align:center; padding:12px;">No completed 0 &rarr; 5 fills recorded today yet.</td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="7" class="hint" style="text-align:center; padding:12px;">No completed 0 &rarr; 5 fills or lockouts recorded today yet.</td></tr>`;
           return;
         }
 
         const reversed = logs.slice().reverse();
-        const startNum = tot;
+        const startNum = Math.max(logs.length, totalEvts);
         tbody.innerHTML = reversed.map((entry, idx) => {
           const rowNum = Math.max(1, startNum - idx);
+          const isLockout = entry.tp === "lockout";
+          const evtBadge = isLockout
+            ? `<span class="badge badge-err">LOCKOUT: ${escapeHtml(String(entry.flt || "fault").toUpperCase())}</span>`
+            : `<span class="badge badge-cyan">0 &rarr; 5 FILL</span>`;
           const rsn = String(entry.rsn || "none").toLowerCase();
           const rsnCls = rsn === "auto_low" || rsn === "schedule" ? "badge-live"
                        : rsn === "recovery" ? "badge-delayed" : "badge-cyan";
@@ -2418,6 +2432,7 @@
           return `
             <tr>
               <td class="mono">#${rowNum}</td>
+              <td>${evtBadge}</td>
               <td><span class="badge ${rsnCls}">${escapeHtml(rsn.toUpperCase())}</span></td>
               <td class="mono">${fmtEpochIst(entry.st)}</td>
               <td class="mono">${fmtEpochIst(entry.en)}</td>
@@ -2435,10 +2450,12 @@
           return;
         }
         const macStr = (state.waterMac && state.waterMac.mac) ? ` • ${state.waterMac.mac}` : "";
+        const gwStr = (typeof d.gw_ms === "number" && Number.isFinite(d.gw_ms)) ? `${d.gw_ms.toFixed(1)} ms` : "-- ms";
+        const enRttStr = (typeof d.en_rtt === "number" && Number.isFinite(d.en_rtt)) ? `${d.en_rtt.toFixed(1)} ms` : "-- ms";
         $("espHostIp").textContent = `${d.host || "--"} (${d.ip || "--"})${macStr}`;
-        $("espRssi").textContent = typeof d.rssi === "number" ? `${d.rssi} dBm` : "-- dBm";
+        $("espRssi").textContent = `${typeof d.rssi === "number" ? `${d.rssi} dBm` : "-- dBm"} / GW ${gwStr}`;
         $("espUp").textContent = fmtUptime(d.up);
-        $("espLink").textContent = d.el === 1 ? "Peer OK" : "Down / Uncfg";
+        $("espLink").textContent = d.el === 1 ? `Peer OK (${enRttStr})` : "Down / Uncfg";
         $("espLink").style.color = d.el === 1 ? "var(--accent-emerald)" : "var(--text-secondary)";
 
         if (Array.isArray(d.mem) && d.mem.length === 2) {

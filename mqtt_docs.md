@@ -103,11 +103,11 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 ## 4. Published Telemetry Schemas
 
 ### 4.1 `water_monitor/node_water_monitor/esp8266` (ESP-07 Bridge Health)
-- **Retained:** `true` | **Cadence:** `4 s` | **Max Size:** `160 B` | **LWT:** `{}\n`
+- **Retained:** `true` | **Cadence:** `4 s` | **Max Size:** `224 B` | **LWT:** `{}\n`
 
 **Example Payload:**
 ```json
-{"ep":1796200000,"host":"node_water_monitor.local","ip":"192.168.1.14","rssi":-64,"up":1507,"mem":[39120,42800],"el":1}
+{"ep":1796200000,"host":"node_water_monitor.local","ip":"192.168.1.14","rssi":-64,"gw_ms":1.4,"up":1507,"mem":[39120,42800],"el":1,"en_rtt":2.6}
 ```
 
 | Field | Type | Range / Unit | Meaning |
@@ -116,9 +116,11 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 | `host` | `string` | mDNS hostname | `"node_water_monitor.local"` |
 | `ip` | `string` | IPv4 dotted quad | Current LAN IP address |
 | `rssi` | `int` | dBm (typ. `-100..-30`) | Wi-Fi signal strength |
+| `gw_ms` | `float \| null` | ms (0.1 ms precision) | Non-blocking lwIP raw ICMP Echo RTT to AP gateway (`null` if timed out) |
 | `up` | `uint32` | seconds | ESP-07 uptime (auto-restarts at `604800 s` = 7 days) |
 | `mem` | `[uint32, uint32]` | `[used, free]` bytes | ESP8266 DRAM usage out of `81,920 B` (`80 KB`) |
 | `el` | `0 \| 1` | boolean int | ESP-NOW peer link (`1` = ACK within `12 s`, `0` = down/unconfigured) |
+| `en_rtt` | `float \| null` | ms (0.1 ms precision) | Bidirectional ESP-NOW `WLVD` ping/pong round-trip latency (`null` if stale/down) |
 
 ---
 
@@ -218,22 +220,22 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 ---
 
 ### 4.4 `water_monitor/node_pump_controller/telemetry`, `/events`, and `/mac` (ESP-12F Pump Controller)
-- **`/telemetry`:** Retained `true`, cadence `4 s`, max size `704 B`, LWT `{}\n`. Reports: `ep`, `host`, `ip`, `mac`, `rssi`, `up`, `mem` (`[used,free]`), physical `mode` (`"auto"` / `"manual"`), `adc`, `lvl`, `src` (`"none"` / `"mqtt"` / `"espnow"`), `seq`, `pump` (`0|1`), `reason`, `run_s`, `fault`, `flt_rem`, `flt_cnt`, `sched_day`, `rec`, `espnow`, `en_ack`, `mrx`, `erx`, `dup`, `stale`, `pok`, `drop`, and 3-rail `ina` (`{"24v","5v","3.3v"} | null` each with `v`, `i`, `w`, `sv`).
+- **`/telemetry`:** Retained `true`, cadence `4 s`, max size `768 B`, LWT `{}\n`. Reports: `ep`, `host`, `ip`, `mac`, `rssi`, `gw_ms` (async gateway ICMP RTT ms or `null`), `up`, `mem` (`[used,free]`), physical `mode` (`"auto"` / `"manual"`), `adc`, `lvl`, `src` (`"none"` / `"mqtt"` / `"espnow"`), `seq`, `pump` (`0|1`), `reason`, `run_s`, `fault`, `flt_rem`, `flt_cnt`, `sched_day`, `rec`, `espnow`, `en_ack`, `en_rtt` (bidirectional `WLVD` ESP-NOW RTT ms or `null`), `mrx`, `erx`, `dup`, `stale`, `pok`, `drop`, and 3-rail `ina` (`{"24v","5v","3.3v"} | null` each with `v`, `i`, `w`, `sv`).
 - **`/events`:** Retained `false`, max size `160 B`, on-event JSONL (e.g., `{"ep":...,"evt":"fault_timeout_30m","mode":"auto","pump":0,"lvl":1,"fault":"timeout_30m","run_s":1800}\n`).
 - **`/mac` (and `node_water_monitor/mac`):** Retained `true`, published at startup/reconnect (`{"ep":...,"mac":"a4:cf:12:34:56:78","host":"node_pump_controller.local"}\n`) for mutual ESP-NOW peer auto-pairing.
 
-### 4.5 `water_monitor/node_pump_controller/fill_history` (Daily `0 -> 5` Fill Logs)
-- **Retained:** `true` | **Cadence:** Event-driven (completion, `12:00 AM IST` reset, reconnect/boot, or `{"cmd":"fill_history"}`) | **Max Size:** `1280 B`
-- **Storage & Reset Policy:** Stored strictly in a compact packed C RAM ring (`16` entries x `12 B` = `192 B` RAM, **zero flash writes**). Resets daily at **`12:00 AM IST` (`day` rollover)**. Tracks both Auto and Manual runs started continuously at `lvl == 0` until `lvl == 5`.
+### 4.5 `water_monitor/node_pump_controller/fill_history` (Daily `0 -> 5` Fill & Lockout Logs)
+- **Retained:** `true` | **Cadence:** Event-driven (completion, lockout latch, `12:00 AM IST` reset, reconnect/boot, or `{"cmd":"fill_history"}`) | **Max Size:** `1792 B`
+- **Storage & Reset Policy:** Stored strictly in a compact packed C RAM ring (`16` entries x `12 B` = `192 B` RAM, **zero flash writes**). Resets daily at **`12:00 AM IST` (`day` rollover)**. Tracks both Auto and Manual `0 -> 5` fills as well as safety lockout latches (`timeout_30m`, `no_fill_5m`).
 
 **Example Payload:**
 ```json
-{"ep":1796200000,"day":20789,"cnt":1,"tot":1,"max":16,"active":null,"logs":[{"st":1796199000,"en":1796199480,"dur":480,"rsn":"auto_low"}]}
+{"ep":1796200000,"day":20789,"cnt":2,"tot":1,"lck":1,"max":16,"active":null,"logs":[{"tp":"fill","st":1796199000,"en":1796199480,"dur":480,"rsn":"auto_low"},{"tp":"lockout","st":1796199600,"en":1796199900,"dur":300,"rsn":"schedule","flt":"no_fill_5m"}]}
 ```
 - `day`: Local IST day ID (`floor((ep + 19800) / 86400)`).
-- `cnt` / `tot` / `max`: Entries currently returned in `logs[]`, total `0 -> 5` completions today, and RAM ring capacity (`16`).
+- `cnt` / `tot` / `lck` / `max`: Entries currently returned in `logs[]`, total `0 -> 5` completions today, safety lockouts latched today, and RAM ring capacity (`16`).
 - `active`: `null` or `{"st":<epoch_s>,"el":<elapsed_s>,"rsn":"<reason>"}` when a `0 -> 5` fill is currently in progress.
-- `logs[]`: Chronological array of `{st, en, dur, rsn}` (`st`/`en` in Unix seconds or `0` if SNTP unsynced; `dur` in seconds; `rsn` one of `auto_low`, `schedule`, `recovery`, `button`, `mqtt`).
+- `logs[]`: Chronological array of `{tp, st, en, dur, rsn[, flt]}` (`tp` is `"fill"` or `"lockout"`, `flt` present on lockouts as `"timeout_30m"` / `"no_fill_5m"`, `st`/`en` in Unix seconds or `0` if SNTP unsynced, `dur` in seconds, `rsn` one of `auto_low`, `schedule`, `recovery`, `button`, `mqtt`).
 
 **Pump Safety Interlocks (Enforced in Firmware `pump_ctrl.cpp`):**
 - **Auto Mode (`A0` LOW):** Starts at `lvl == 0`, stops at `lvl == 5`, and runs 07:00 AM IST daily fill (skips if `lvl == 5`, fills to `5` if `lvl <= 4`). Stops on total link loss (`> 20 s`). Stopping at `lvl == 0` inhibits Auto-Low until `lvl > 0` or mode toggle.
