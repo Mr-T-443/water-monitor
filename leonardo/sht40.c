@@ -130,12 +130,30 @@ static void sht40_step_idle(sht40_ctx_t *c, uint32_t now) {
     c->state = SHT_MEAS_TX;
 }
 
+static void sht40_enter_cool(sht40_ctx_t *c, uint32_t now, bool ok) {
+    win16_reset(&c->win_t, true);
+    win16_reset(&c->win_rh, true);
+    c->t_mark = now;
+    c->state = SHT_COOL;
+    if (ok) {
+        c->fault = false;
+        c->err_streak = 0;
+    } else {
+        c->fault = true;
+        c->need_reinit = true;
+    }
+}
+
 static void sht40_start_read_rx(sht40_ctx_t *c, uint8_t next_state, uint32_t now,
                                 uint32_t elapsed, uint32_t max_wait) {
     if (twi_acquire(TWI_OWNER_SHT40, SHT40_ADDR, c->rx, 6U, true, now)) {
         c->state = next_state;
     } else if (elapsed >= max_wait) {
-        sht40_trigger_reinit(c);
+        if (next_state == SHT_HEAT_RX) {
+            sht40_enter_cool(c, now, false);
+        } else {
+            sht40_trigger_reinit(c);
+        }
     }
 }
 
@@ -181,17 +199,7 @@ static void sht40_step_bus_done(sht40_ctx_t *c, uint32_t now) {
         sht40_decode_frame(c);
         c->state = SHT_IDLE;
     } else if (c->state == SHT_HEAT_RX) {
-        win16_reset(&c->win_t, true);
-        win16_reset(&c->win_rh, true);
-        c->t_mark = now;
-        c->state = SHT_COOL;
-        if (twi_has_error()) {
-            c->fault = true;
-            c->need_reinit = true;
-        } else {
-            c->fault = false;
-            c->err_streak = 0;
-        }
+        sht40_enter_cool(c, now, !twi_has_error());
     } else {
         sht40_on_tx_done(c, now);
     }
@@ -215,6 +223,7 @@ void sht40_finish_window(sht40_ctx_t *c, uint32_t now) {
     bool ok_t = win16_finish(&c->win_t, &c->live_t);
     bool ok_rh = win16_finish(&c->win_rh, &c->live_rh);
     if (ok_t && ok_rh) {
+        if (c->stat_cnt == UINT16_MAX) c->stat_cnt = 0U;
         c->live_valid = true;
         stat16_push(&c->st_t,  c->live_t,  c->stat_cnt);
         stat16_push(&c->st_rh, c->live_rh, c->stat_cnt);

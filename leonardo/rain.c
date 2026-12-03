@@ -68,8 +68,9 @@ void rain_init(rain_ctx_t *r, uint32_t now) {
 }
 
 void rain_poll(rain_ctx_t *r, uint32_t now, bool adc_busy_external) {
-    if (adc_busy_external || (now - r->t_samp) < RAIN_SAMPLE_MS) return;
-    r->t_samp = now;
+    uint32_t el = now - r->t_samp;
+    if (adc_busy_external || el < RAIN_SAMPLE_MS) return;
+    r->t_samp = (el < (2UL * RAIN_SAMPLE_MS)) ? (r->t_samp + RAIN_SAMPLE_MS) : now;
 
     uint16_t adc = 0;
     if (!rain_hw_read(&adc)) {

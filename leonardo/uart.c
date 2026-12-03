@@ -30,6 +30,7 @@ static volatile bool     rx_overflow;
 
 static bool     rx_ever_seen;
 static bool     boot_rx_expired;
+static bool     rx_stale_latched;
 static uint32_t last_rx_ok_ms;
 
 static void rx_push_byte(uint8_t c, bool hw_err) {
@@ -123,6 +124,7 @@ void uart_init(void) {
     rx_overflow = false;
     rx_ever_seen = false;
     boot_rx_expired = false;
+    rx_stale_latched = false;
     last_rx_ok_ms = 0UL;
 }
 
@@ -187,7 +189,10 @@ bool uart_has_link_fault(uint32_t now) {
         if (now > UART_RX_STALE_MS) boot_rx_expired = true;
         return boot_rx_expired;
     }
-    return (uint32_t)(now - last_rx_ok_ms) > UART_RX_STALE_MS;
+    if (!rx_stale_latched && (uint32_t)(now - last_rx_ok_ms) > UART_RX_STALE_MS) {
+        rx_stale_latched = true;
+    }
+    return rx_stale_latched;
 }
 
 static uint16_t tx_free(void) {
@@ -386,6 +391,7 @@ AVR_NOINLINE void uart_poll_commands(uint32_t now, uint32_t current_uptime_s,
         if (!rx_pop_line(line, sizeof(line))) continue;
         if (uart_process_rx_line(line, current_uptime_s, epoch_base, epoch_synced, cmd_out)) {
             rx_ever_seen = true;
+            rx_stale_latched = false;
             last_rx_ok_ms = now;
             cmd_out->rx_event = true;
         }

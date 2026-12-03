@@ -221,11 +221,6 @@ void ultrasonic_poll(ultrasonic_ctx_t *u, uint32_t now) {
     uint8_t byte = 0U;
     bool ferr = false;
     while (usonic_hw_pop_byte(&byte, &ferr)) {
-        if (ferr) {
-            u->rx_pos = 0U;
-            usonic_record_err(u, now);
-            ferr = false;
-        }
         (void)ultrasonic_feed_byte(u, byte, now);
     }
     if (ferr) {
@@ -243,6 +238,7 @@ void ultrasonic_finish_window(ultrasonic_ctx_t *u, uint32_t now) {
         u->stat_epoch_ms = now;
     }
     if (!u->fault && win16_finish(&u->win_mm, &u->live_mm)) {
+        if (u->stat_cnt == UINT16_MAX) u->stat_cnt = 0U;
         u->live_valid = true;
         stat16_push(&u->st_mm, u->live_mm, u->stat_cnt);
         u->stat_cnt++;

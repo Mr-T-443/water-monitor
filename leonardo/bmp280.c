@@ -2,6 +2,8 @@
 #include "twi.h"
 #include <string.h>
 
+typedef char bmp280_sum_fits_u32_[(DAY_MS / OUTPUT_MS) <= (UINT32_MAX / BMP_P_MAX_PA) ? 1 : -1];
+
 #define BMP280_REG_CAL      0x88U
 #define BMP280_REG_CAL2     0x94U
 #define BMP280_REG_ID       0xD0U
@@ -392,6 +394,7 @@ void bmp280_finish_window(bmp280_ctx_t *b, uint32_t now) {
     bool ok_t = b->ready && win16_finish(&b->win_t, &b->live_t);
     bool ok_p = b->ready && win32_finish(&b->win_p, &b->live_p);
     if (ok_t && ok_p) {
+        if (b->stat_cnt == UINT16_MAX) b->stat_cnt = 0U;
         b->live_alt = pressure_pa_to_alt_dm(b->live_p);
         b->live_valid = true;
         stat16_push(&b->st_t,   b->live_t,   b->stat_cnt);

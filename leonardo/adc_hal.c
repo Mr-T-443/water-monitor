@@ -46,11 +46,6 @@ bool adc_hal_convert_avcc(uint16_t *adc_out) {
     return adc_convert_once(adc_out);
 }
 
-bool adc_hal_read_avcc(uint8_t mux5_bit, uint8_t mux_low, uint16_t *adc_out) {
-    adc_park_avcc(mux5_bit, mux_low);
-    return adc_convert_once(adc_out);
-}
-
 void adc_hal_discard_avcc(void) {
     adc_park_avcc(0U, 0U);
     uint16_t discard = 0U;
@@ -88,12 +83,6 @@ void adc_hal_select_avcc(uint8_t mux5_bit, uint8_t mux_low) {
     (void)mux_low;
 }
 bool adc_hal_convert_avcc(uint16_t *adc_out) {
-    (void)adc_out;
-    return false;
-}
-bool adc_hal_read_avcc(uint8_t mux5_bit, uint8_t mux_low, uint16_t *adc_out) {
-    (void)mux5_bit;
-    (void)mux_low;
     (void)adc_out;
     return false;
 }

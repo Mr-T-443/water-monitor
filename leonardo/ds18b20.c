@@ -762,7 +762,7 @@ static void ds_step_idle(ds18b20_bus_t *b, uint32_t now) {
 static void ds_step_cfg_reset(ds18b20_bus_t *b) {
     ds18b20_dev_t *d = &b->dev[b->active_idx];
     if (!ow_reset()) {
-        (void)ow_bus_recover();
+        if (!ow_is_idle_high()) (void)ow_bus_recover();
         ds_dev_fail(d);
         b->state = DS_IDLE;
         return;
@@ -868,6 +868,7 @@ void ds18b20_finish_window(ds18b20_bus_t *b, uint32_t now) {
         ds18b20_dev_t *d = &b->dev[i];
         if (day_roll) d->stat_cnt = 0;
         if (d->enabled && d->present && win16_meta_finish(&d->win_meta, d->win_buf, &d->live_t)) {
+            if (d->stat_cnt == UINT16_MAX) d->stat_cnt = 0U;
             d->live_valid = 1U;
             stat16_push(&d->st_t, d->live_t, d->stat_cnt);
             d->stat_cnt++;

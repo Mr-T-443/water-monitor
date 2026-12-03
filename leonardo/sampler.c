@@ -36,6 +36,15 @@ void win16_meta_reset(win16_meta_t *m, bool clear_history) {
     }
 }
 
+static void win16_meta_commit(win16_meta_t *m, uint16_t *buf, uint16_t val) {
+    m->prev = val;
+    m->has_prev = 1U;
+    m->jump_streak = 0U;
+    if (m->cnt < win_eff_cap(m->cap)) {
+        buf[m->cnt++] = val;
+    }
+}
+
 bool win16_meta_push(win16_meta_t *m, uint16_t *buf, uint16_t val, uint16_t max_jump, bool *spike_fault) {
     if (spike_fault) *spike_fault = false;
     if (m->has_prev && abs_diff_u16(val, m->prev) > max_jump) {
@@ -47,12 +56,7 @@ bool win16_meta_push(win16_meta_t *m, uint16_t *buf, uint16_t val, uint16_t max_
         return false;
     }
 
-    m->prev = val;
-    m->has_prev = 1U;
-    m->jump_streak = 0U;
-    if (m->cnt < win_eff_cap(m->cap)) {
-        buf[m->cnt++] = val;
-    }
+    win16_meta_commit(m, buf, val);
     return true;
 }
 
@@ -94,6 +98,15 @@ void win32_reset(win32_t *w, bool clear_history) {
     }
 }
 
+static void win32_commit(win32_t *w, uint32_t val) {
+    w->prev = val;
+    w->has_prev = 1U;
+    w->jump_streak = 0U;
+    if (w->cnt < win_eff_cap(w->cap)) {
+        w->buf[w->cnt++] = val;
+    }
+}
+
 bool win32_push(win32_t *w, uint32_t val, uint32_t max_jump, bool *spike_fault) {
     if (spike_fault) *spike_fault = false;
     if (w->has_prev && abs_diff_u32(val, w->prev) > max_jump) {
@@ -105,12 +118,7 @@ bool win32_push(win32_t *w, uint32_t val, uint32_t max_jump, bool *spike_fault) 
         return false;
     }
 
-    w->prev = val;
-    w->has_prev = 1U;
-    w->jump_streak = 0U;
-    if (w->cnt < win_eff_cap(w->cap)) {
-        w->buf[w->cnt++] = val;
-    }
+    win32_commit(w, val);
     return true;
 }
 
@@ -151,8 +159,8 @@ bool win16_pair_push(win16_t *a, uint16_t va, uint16_t max_ja,
         if (spike_fault) *spike_fault = (fa || fb);
         return false;
     }
-    (void)win16_push(a, va, max_ja, NULL);
-    (void)win16_push(b, vb, max_jb, NULL);
+    win16_meta_commit(&a->meta, a->buf, va);
+    win16_meta_commit(&b->meta, b->buf, vb);
     return true;
 }
 
@@ -167,8 +175,8 @@ bool win16_win32_pair_push(win16_t *a, uint16_t va, uint16_t max_ja,
         if (spike_fault) *spike_fault = (fa || fb);
         return false;
     }
-    (void)win16_push(a, va, max_ja, NULL);
-    (void)win32_push(b, vb, max_jb, NULL);
+    win16_meta_commit(&a->meta, a->buf, va);
+    win32_commit(b, vb);
     return true;
 }
 
