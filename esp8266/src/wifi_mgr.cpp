@@ -125,25 +125,30 @@ static bool ping_ensure_pcb(wifi_mgr_t *ctx) {
     return true;
 }
 
+typedef struct {
+    struct icmp_echo_hdr hdr;
+    uint8_t              pad[4];
+} icmp_echo_pkt_t;
+
+static_assert(sizeof(icmp_echo_pkt_t) == sizeof(struct icmp_echo_hdr) + 4U,
+              "ICMP ping packet must match header + 4-byte payload");
+
 static void ping_send_gateway(wifi_mgr_t *ctx, uint32_t now_ms) {
     uint32_t gw_u32 = static_cast<uint32_t>(WiFi.gatewayIP());
     if (gw_u32 == 0UL || !ping_ensure_pcb(ctx)) return;
 
-    const uint16_t pkt_len = static_cast<uint16_t>(sizeof(struct icmp_echo_hdr) + 4U);
-    struct pbuf *p = pbuf_alloc(PBUF_IP, pkt_len, PBUF_RAM);
+    struct pbuf *p = pbuf_alloc(PBUF_IP, static_cast<uint16_t>(sizeof(icmp_echo_pkt_t)), PBUF_RAM);
     if (!p) return;
 
-    uint8_t raw[sizeof(struct icmp_echo_hdr) + 4U];
-    memset(raw, 0, sizeof(raw));
-    struct icmp_echo_hdr *hdr = reinterpret_cast<struct icmp_echo_hdr *>(raw);
-    ICMPH_TYPE_SET(hdr, ICMP_ECHO);
-    ICMPH_CODE_SET(hdr, 0U);
-    hdr->id = lwip_htons(WIFI_PING_ICMP_ID);
+    icmp_echo_pkt_t pkt{};
+    ICMPH_TYPE_SET(&pkt.hdr, ICMP_ECHO);
+    ICMPH_CODE_SET(&pkt.hdr, 0U);
+    pkt.hdr.id = lwip_htons(WIFI_PING_ICMP_ID);
     ctx->ping_seq++;
     if (ctx->ping_seq == 0U) ctx->ping_seq = 1U;
-    hdr->seqno = lwip_htons(ctx->ping_seq);
-    hdr->chksum = inet_chksum(raw, pkt_len);
-    (void)pbuf_take(p, raw, pkt_len);
+    pkt.hdr.seqno = lwip_htons(ctx->ping_seq);
+    pkt.hdr.chksum = inet_chksum(&pkt, static_cast<uint16_t>(sizeof(pkt)));
+    (void)pbuf_take(p, &pkt, static_cast<uint16_t>(sizeof(pkt)));
 
     ip_addr_t dst;
     ip_addr_set_zero(&dst);
@@ -156,6 +161,7 @@ static void ping_send_gateway(wifi_mgr_t *ctx, uint32_t now_ms) {
     ctx->gw_ping_tx++;
     if (raw_sendto(g_ping_pcb, p, &dst) != ERR_OK) {
         ctx->ping_inflight = false;
+        if (++ctx->ping_miss_streak >= 3U) ctx->gw_ping_ok = false;
     }
     pbuf_free(p);
 }

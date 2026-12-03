@@ -96,13 +96,14 @@ bool     espnow_unpack_diag(const uint8_t *buf, size_t len, espnow_diag_pkt_t *o
 
 bool     espnow_tx_link_up(const espnow_tx_t *ctx, uint32_t now_ms);
 bool     espnow_tx_rtt_0p1ms(const espnow_tx_t *ctx, uint16_t *rtt_out);
+void     espnow_tx_record_ping_miss(espnow_tx_t *ctx);
 bool     espnow_tx_consume_hello(espnow_tx_t *ctx, uint8_t mac_out[6]);
 
 #ifndef UNIT_TEST_HOST
 void espnow_tx_init(espnow_tx_t *ctx, const uint8_t *persisted_mac);
 bool espnow_tx_set_peer_mac(espnow_tx_t *ctx, const uint8_t mac[6]);
 void espnow_tx_sync_channel(espnow_tx_t *ctx, bool wifi_connected, bool wifi_scanning);
-void espnow_tx_poll(espnow_tx_t *ctx, uint32_t now_ms, bool ota_busy);
+void espnow_tx_poll(espnow_tx_t *ctx, uint32_t now_ms, bool ota_busy, bool wifi_scanning);
 bool espnow_tx_send_watlvl(espnow_tx_t *ctx, uint32_t seq, uint32_t epoch_s,
                            uint8_t level, bool mqtt_ok);
 #endif

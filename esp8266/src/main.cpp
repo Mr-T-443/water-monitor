@@ -153,11 +153,12 @@ void loop(void) {
 
     wifi_mgr_poll(&g_wifi, now_ms, ota_mgr_is_busy(&g_ota));
     bool wifi_ok = wifi_mgr_is_connected(&g_wifi);
-    espnow_tx_sync_channel(&g_espnow, wifi_ok, wifi_mgr_is_connecting(&g_wifi));
+    bool wifi_scan = wifi_mgr_is_connecting(&g_wifi);
+    espnow_tx_sync_channel(&g_espnow, wifi_ok, wifi_scan);
 
     ota_mgr_poll(&g_ota, wifi_ok);
     bool ota_busy = ota_mgr_is_busy(&g_ota);
-    espnow_tx_poll(&g_espnow, now_ms, ota_busy);
+    espnow_tx_poll(&g_espnow, now_ms, ota_busy, wifi_scan);
 
     if (!g_ep_poll_primed || elapsed_ms_safe(now_ms, g_last_ep_ms) >= 500UL) {
         g_ep_poll_primed = true;

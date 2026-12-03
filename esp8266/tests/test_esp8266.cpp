@@ -669,6 +669,14 @@ static void test_phase1_and_phase3_audit_regressions(void) {
     tx.rtt_valid = true;
     tx.rtt_0p1ms = 26U;
     assert(espnow_tx_rtt_0p1ms(&tx, &rtt) && rtt == 26U);
+    espnow_tx_record_ping_miss(&tx);
+    espnow_tx_record_ping_miss(&tx);
+    assert(tx.rtt_valid && tx.ping_miss_streak == 2U);
+    espnow_tx_record_ping_miss(&tx);
+    assert(!tx.rtt_valid && tx.ping_miss_streak == 3U);
+    tx.rtt_valid = true;
+    tx.rtt_0p1ms = 26U;
+    tx.ping_miss_streak = 0U;
 
     espnow_diag_pkt_t diag{}, diag_out{};
     espnow_pack_diag(&diag, ESPNOW_DIAG_PING, ESPNOW_ROLE_MON_ID, 77UL, 24U);

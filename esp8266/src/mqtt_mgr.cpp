@@ -960,6 +960,7 @@ void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, uint64_t uptime_ms,
         ctx->state = MQTT_ST_IDLE;
         ctx->broker_idx = 0U;
         ctx->backoff_ms = MQTT_RECONNECT_MIN_MS;
+        ctx->last_pub_fail_ms = 0UL;
         ctx->sub_cmd_ok = false;
         ctx->sub_mac_ok = false;
         if (!g_mqtt.disconnected()) g_mqtt.disconnect(true);
