@@ -17,7 +17,10 @@ typedef struct {
     const ina3221_ctx_t    *ina;
     const probe_ctx_t      *prb;
     const rain_ctx_t       *rain;
-    const ultrasonic_ctx_t *usonic;
+    const stat16_t         *usonic_st;
+    uint16_t             usonic_live_mm;
+    uint16_t             usonic_stat_cnt;
+    bool                 usonic_valid;
     const stat16_t         *cpu_st;
     uint16_t             cpu_live_off;
     uint16_t             cpu_stat_cnt;

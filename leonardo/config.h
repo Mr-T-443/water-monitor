@@ -70,6 +70,7 @@
 #define LED_FAULT_HALF_MS       150UL       // Fast blink half-period on critical fault / WDT
 #define LED_RX_STALE_MS         UART_RX_STALE_MS // Clear RX sync indicator on link stale timeout
 #define LED_WDT_LATCH_MS        10000UL     // Show WDT crash alert on boot for 10 s
+#define LED_POLL_INTERVAL_MS    10UL        // Pace idle 32-bit LED eval to 100 Hz (~90% less CPU)
 
 #define RAIN_AO_DDR             DDRD
 #define RAIN_AO_PORT            PORTD
@@ -79,7 +80,7 @@
 #define RAIN_BURST_SAMPLES      4U          // 4 rapid ADC9 reads per poll reduced via midmean
 #define RAIN_SETTLE_US          20U         // S/H settle after MUX5 switch (10k pull-up + 1k Rprot)
 #define RAIN_WIN_CAP            8U          // 8 burst samples per 4 s reporting window
-#define RAIN_MIN_VALID          5U          // Minimum valid bursts per 4 s window
+#define RAIN_MIN_VALID          4U          // Survives 3-sample step settle across 7-8 bursts without null
 #define RAIN_MAX_JUMP_ADC       400U        // Max ADC jump per 500 ms step before spike reject
 #define RAIN_MAX_ERR            6U          // Consecutive invalid bursts before pin reinit
 
@@ -152,13 +153,17 @@
 #define PROBE_STEP_MS           8UL         // 8 ms spacing between 9 sweep steps (72 ms sweep)
 #define PROBE_SETTLE_US         80U         // Micro-pulse settle before S/H capture (80 us)
 #define PROBE_DEADTIME_US       30U         // High-Z dead-time between opposite pulses
-#define PROBE_WIN_CAP           7U          // 7 sweeps per 4 s reporting window
-#define PROBE_MIN_VALID         5U          // Minimum valid samples per 4 s window
+#define PROBE_WIN_CAP           8U          // 8 sweeps per 4 s window (anchored to burst start)
+#define PROBE_MIN_VALID         4U          // Survives 3-sample step confirm within 8 sweeps -> 0 nulls
 #define PROBE_VREF_MV           5000UL      // AVCC reference in millivolts
 #define PROBE_RS_OHM            1000U       // Series excitation resistor Rs (1.0 kOhm 1%)
 #define PROBE_GPIO_RON_OHM      25U         // ATmega32U4 GPIO output driver Ron (~25 Ohm)
 #define PROBE_REFF_OHM          (PROBE_RS_OHM + PROBE_GPIO_RON_OHM)
 #define PROBE_MAX_JUMP_ADC      300U        // Max ADC jump per 500 ms step before spike reject
+#define PROBE_AF_MAX_ADC        180U        // P0 fwd ceiling (~0.88 V even at 0 Ohm short)
+#define PROBE_AR_MIN_ADC        840U        // P0 rev floor (~4.10 V even at 0 Ohm short)
+#define PROBE_SYM_SUM_MIN       880U        // Healthy Pk/Pa fwd+rev sum lower bound (~1023 - margin)
+#define PROBE_SYM_SUM_MAX       1166U       // Healthy Pk/Pa fwd+rev sum upper bound (~1023 + margin)
 #define PROBE_MAX_ERR           5U          // Consecutive fault streak before window reset
 #define PROBE_R_REPORT_MIN_OHM  20U         // Raw resistance lower capture bound (Ohms)
 #define PROBE_R_REPORT_MAX_OHM  65000U      // Raw resistance upper capture bound (Ohms)
@@ -193,6 +198,7 @@
 #define INA3221_INVERT_SHUNT    1U          // 1: negate shunt voltage (IN+/IN- wired in reverse)
 #define INA3221_SAMPLE_MS       500UL       // 2 Hz bursts (8 bursts * 4 hw avg = 32 conv/ch/4 s)
 #define INA3221_CONV_MS         115UL       // 3ch * 4avg * 8.312ms * 1.10 max = 109.7ms + margin
+#define INA3221_RETRY_PACE_MS   8UL         // Min delay between MASK CVRF retries to prevent I2C flooding
 #define INA3221_WIN_CAP         8U          // 8 bursts per 4 s window (25% trimmed mean)
 #define INA3221_MIN_VALID       5U          // Minimum valid bursts per 4 s window
 #define INA3221_MAX_ERR         3U
@@ -228,7 +234,7 @@
 #define BMP280_MAX_JUMP_T       200U        // 2.00 C max step per 500 ms sample
 #define BMP280_MAX_JUMP_P_PA    150UL       // 1.50 hPa (150 Pa) max step per 500 ms sample
 #define MAX_JUMP_VBUS_MV        3000U       // 3.000 V max step per 500 ms sample
-#define MAX_JUMP_SH_10UV        5000U       // 50.00 mV max step per 500 ms sample
+#define MAX_JUMP_SH_10UV        20000U      // 200.0 mV (2.0 A on 0.1 Ohm) allows relay/pump load steps
 
 #define HEAT_RH_THRESH          9500U       // Trigger SHT40 heater at >= 95.00 %RH
 #define HEAT_MAX_T_OFF          11500U      // Never fire heater if T >= 60.00 C

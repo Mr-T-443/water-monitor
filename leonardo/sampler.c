@@ -1,4 +1,5 @@
 #include "sampler.h"
+#include <stddef.h>
 #include <string.h>
 
 #ifdef __AVR__
@@ -121,6 +122,56 @@ bool win32_finish(win32_t *w, uint32_t *live_out) {
     return true;
 }
 
+static bool win16_is_jump(const win16_meta_t *m, uint16_t val, uint16_t max_jump) {
+    return m->has_prev && abs_diff_u16(val, m->prev) > max_jump;
+}
+
+static bool win16_record_jump(win16_meta_t *m) {
+    if (++m->jump_streak < 3U) return false;
+    m->has_prev = 0U;
+    m->jump_streak = 0U;
+    return true;
+}
+
+static bool win32_record_jump(win32_t *w) {
+    if (++w->jump_streak < 3U) return false;
+    w->has_prev = 0U;
+    w->jump_streak = 0U;
+    return true;
+}
+
+bool win16_pair_push(win16_t *a, uint16_t va, uint16_t max_ja,
+                     win16_t *b, uint16_t vb, uint16_t max_jb, bool *spike_fault) {
+    if (spike_fault) *spike_fault = false;
+    bool rej_a = win16_is_jump(&a->meta, va, max_ja);
+    bool rej_b = win16_is_jump(&b->meta, vb, max_jb);
+    if (rej_a || rej_b) {
+        bool fa = rej_a && win16_record_jump(&a->meta);
+        bool fb = rej_b && win16_record_jump(&b->meta);
+        if (spike_fault) *spike_fault = (fa || fb);
+        return false;
+    }
+    (void)win16_push(a, va, max_ja, NULL);
+    (void)win16_push(b, vb, max_jb, NULL);
+    return true;
+}
+
+bool win16_win32_pair_push(win16_t *a, uint16_t va, uint16_t max_ja,
+                           win32_t *b, uint32_t vb, uint32_t max_jb, bool *spike_fault) {
+    if (spike_fault) *spike_fault = false;
+    bool rej_a = win16_is_jump(&a->meta, va, max_ja);
+    bool rej_b = b->has_prev && abs_diff_u32(vb, b->prev) > max_jb;
+    if (rej_a || rej_b) {
+        bool fa = rej_a && win16_record_jump(&a->meta);
+        bool fb = rej_b && win32_record_jump(b);
+        if (spike_fault) *spike_fault = (fa || fb);
+        return false;
+    }
+    (void)win16_push(a, va, max_ja, NULL);
+    (void)win32_push(b, vb, max_jb, NULL);
+    return true;
+}
+
 /* ============================================================================
  * 2. O(1) 24-HOUR ROLLING ACCUMULATOR HELPERS
  * ========================================================================== */
@@ -202,6 +253,7 @@ int16_t midmean_i16(const int16_t *a, uint8_t n) {
     return (int16_t)(midmean_u16(u, n) ^ 0x8000U);
 }
 
+/* Caller precondition: up to WIN_MAX_SAMPLES values (< 2^30 each) so mid-sum fits uint32_t */
 uint32_t midmean_u32(uint32_t *a, uint8_t n) {
     for (uint8_t i = 1U; i < n; i++) {
         uint32_t v = a[i];

@@ -119,7 +119,7 @@ static void probe_push_r_sample(win16_meta_t *meta, uint16_t *buf,
     if (r_ohm >= PROBE_R_REPORT_MIN_OHM && r_ohm <= PROBE_R_REPORT_MAX_OHM) {
         bool spike_r = false;
         (void)win16_meta_push(meta, buf, r_ohm, PROBE_R_JUMP_OHM, &spike_r);
-    } else if (r_ohm == 0U) {
+    } else {
         meta->has_prev = 0U;
         meta->jump_streak = 0U;
     }
@@ -160,7 +160,8 @@ static void probe_sample_pair(probe_ctx_t *p, uint8_t pa, uint8_t pb,
     }
     probe_hiz_all();
 
-    if (!ok_f || !ok_r || !probe_pair_sane(adc_bf, adc_af, adc_ar, adc_br)) {
+    if (!ok_f || !ok_r || !probe_pair_sane(adc_bf, adc_af, adc_ar, adc_br) ||
+        !probe_pair_rails_ok(adc_bf, adc_af, adc_ar, adc_br, is_adj)) {
         if (is_adj) probe_adj_fault(&p->adj[idx]);
         else        probe_ch_fault(p, &p->ch[idx]);
         return;
@@ -197,12 +198,24 @@ void probe_test_feed_r(win16_meta_t *meta, uint16_t *buf,
     if (r_ohm >= PROBE_R_REPORT_MIN_OHM && r_ohm <= PROBE_R_REPORT_MAX_OHM) {
         bool spike_r = false;
         (void)win16_meta_push(meta, buf, r_ohm, PROBE_R_JUMP_OHM, &spike_r);
-    } else if (r_ohm == 0U) {
+    } else {
         meta->has_prev = 0U;
         meta->jump_streak = 0U;
     }
 }
 #endif
+
+bool probe_pair_rails_ok(uint16_t adc_bf, uint16_t adc_af,
+                         uint16_t adc_ar, uint16_t adc_br, bool is_adj) {
+    uint16_t sum_b = (uint16_t)(adc_bf + adc_br);
+    uint16_t sum_a = (uint16_t)(adc_af + adc_ar);
+    if (sum_b < PROBE_SYM_SUM_MIN || sum_b > PROBE_SYM_SUM_MAX) return false;
+    if (sum_a < PROBE_SYM_SUM_MIN || sum_a > PROBE_SYM_SUM_MAX) return false;
+    if (!is_adj && (adc_af > PROBE_AF_MAX_ADC || adc_ar < PROBE_AR_MIN_ADC)) {
+        return false;
+    }
+    return true;
+}
 
 /* ============================================================================
  * PURE 32-BIT FIXED-POINT HARDWARE BRIDGE & WINDOW AGGREGATION
@@ -241,6 +254,7 @@ void probe_init(probe_ctx_t *p, uint32_t now) {
     probe_hiz_all();
     probe_hw_init_pins();
     p->t_mark = now - PROBE_SAMPLE_MS;
+    p->t_burst = now - PROBE_SAMPLE_MS;
 }
 
 bool probe_is_adc_busy(const probe_ctx_t *p) {
@@ -249,7 +263,9 @@ bool probe_is_adc_busy(const probe_ctx_t *p) {
 
 bool probe_poll(probe_ctx_t *p, uint32_t now) {
     if (!p->burst_active) {
-        if ((now - p->t_mark) < PROBE_SAMPLE_MS) return false;
+        uint32_t el = now - p->t_burst;
+        if (el < PROBE_SAMPLE_MS) return false;
+        p->t_burst = (el < (2UL * PROBE_SAMPLE_MS)) ? (p->t_burst + PROBE_SAMPLE_MS) : now;
         p->t_mark = now;
         p->step_idx = 0;
         p->burst_active = true;

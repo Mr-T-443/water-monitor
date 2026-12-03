@@ -48,6 +48,10 @@ static uint8_t twi_next_control(uint8_t status) {
             return twi_on_rx_ack(cr, true);
         case 0x58:
             return twi_on_rx_ack(cr, false);
+        case 0x38:
+            twi_err = true;
+            twi_busy = false;
+            return cr;
         default:
             twi_err = true;
             twi_busy = false;
@@ -82,6 +86,9 @@ void twi_reset_reinit(void) {
     DDRD |= (1 << PD1);
     _delay_us(5);
     DDRD &= (uint8_t)~(1 << PD0);
+    for (uint8_t w = 0U; w < 10U && !(PIND & (1U << PD0)); w++) {
+        _delay_us(5);
+    }
     _delay_us(5);
     DDRD &= (uint8_t)~(1 << PD1);
     PORTD |= (1 << PD0) | (1 << PD1);

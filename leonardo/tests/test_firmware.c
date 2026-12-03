@@ -762,7 +762,8 @@ static void test_uart_protocol_and_adversarial_fuzz(void) {
 
     telemetry_view_t view = {
         .sht = &sht, .bmp = &bmp, .ds = &ds, .ina = &ina, .prb = &prb, .rain = &rain,
-        .usonic = &usonic,
+        .usonic_st = &usonic.st_mm, .usonic_live_mm = usonic.live_mm,
+        .usonic_stat_cnt = usonic.stat_cnt, .usonic_valid = usonic.live_valid,
         .cpu_st = &cpu_st, .cpu_live_off = 82U, .cpu_stat_cnt = 1U, .cpu_valid = true,
         .uptime_s = 101UL, .epoch_s = 1795292701UL, .epoch_synced = true
     };
@@ -809,6 +810,7 @@ static void test_uart_protocol_and_adversarial_fuzz(void) {
     // Faulted ultrasonic emits null without affecting other sensors
     usonic.live_valid = false;
     usonic.fault = true;
+    view.usonic_valid = usonic.live_valid;
     uart_emit_telemetry(&view, &tx_started);
     assert(tx_started);
     tx_len = uart_test_drain_tx(tx_out, sizeof(tx_out));
@@ -994,7 +996,9 @@ static void test_report1_regressions_and_rollover(void) {
     stat16_t cpu_wc = {180U, 180U, 180U};
     telemetry_view_t view = {
         .sht = &sht, .bmp = &bmp, .ds = &ds, .ina = &ina, .prb = &prb, .rain = &rain,
-        .usonic = &usonic, .cpu_st = &cpu_wc, .cpu_live_off = 180U, .cpu_stat_cnt = 1U,
+        .usonic_st = &usonic.st_mm, .usonic_live_mm = usonic.live_mm,
+        .usonic_stat_cnt = usonic.stat_cnt, .usonic_valid = usonic.live_valid,
+        .cpu_st = &cpu_wc, .cpu_live_off = 180U, .cpu_stat_cnt = 1U,
         .cpu_valid = true, .uptime_s = REBOOT_UPTIME_S, .epoch_s = 1795292750UL, .epoch_synced = true
     };
     bool tx_started = false;
@@ -1431,7 +1435,9 @@ static void test_phase3_audit_regressions(void) {
     stat16_t cpu_wc = {15U, 15U, 15U};
     telemetry_view_t view = {
         .sht = &sht, .bmp = &bmp, .ds = &ds, .ina = &ina, .prb = &prb, .rain = &rain,
-        .usonic = &usonic, .cpu_st = &cpu_wc, .cpu_live_off = 15U, .cpu_stat_cnt = 1U,
+        .usonic_st = &usonic.st_mm, .usonic_live_mm = usonic.live_mm,
+        .usonic_stat_cnt = usonic.stat_cnt, .usonic_valid = usonic.live_valid,
+        .cpu_st = &cpu_wc, .cpu_live_off = 15U, .cpu_stat_cnt = 1U,
         .cpu_valid = true, .uptime_s = UINT32_MAX, .epoch_s = 4294967295UL, .epoch_synced = true
     };
     bool tx_started = false;
@@ -1468,6 +1474,116 @@ static void test_phase3_audit_regressions(void) {
     assert(drained2 > 1000U && tx_out[drained2 - 2U] == '}' && tx_out[drained2 - 1U] == '\n');
 }
 
+static void test_report7_leonardo_fixes(void) {
+    // LEO-01: Open P0 (D10/A0) and shorted Pk detection vs valid 0 Ohm & adjacent pairs
+    assert(!probe_pair_rails_ok(1023U, 512U, 512U, 0U, false));   // Open P0 dry -> reject!
+    assert(!probe_pair_rails_ok(1023U, 1023U, 0U, 0U, false));    // Open D10 wet -> reject!
+    assert(!probe_pair_rails_ok(0U, 0U, 1023U, 0U, false));       // Pk shorted GND -> reject!
+    assert(!probe_pair_rails_ok(1023U, 0U, 1023U, 1023U, false)); // Pk shorted 5V -> reject!
+    assert(probe_pair_rails_ok(67U, 67U, 956U, 956U, false));     // Healthy 0 Ohm dead short -> pass
+    assert(probe_pair_rails_ok(1023U, 0U, 1023U, 0U, false));     // Healthy open dry -> pass
+    assert(probe_pair_rails_ok(511U, 511U, 512U, 512U, true));    // Healthy 0 Ohm adjacent pair -> pass
+
+    // LEO-03: Real dry <-> wet step at ANY split across 8 sweeps yields valid (zero null dropout)
+    for (uint8_t split = 0U; split <= PROBE_WIN_CAP; split++) {
+        probe_ctx_t prb;
+        probe_init(&prb, 1000UL);
+        bool spike = false;
+        for (uint8_t k = 0U; k < PROBE_WIN_CAP; k++) {
+            uint16_t val = (k < split) ? 1023U : 200U;
+            (void)win16_meta_push(&prb.ch[0].win_adc_meta, prb.ch[0].win_adc_buf,
+                                  val, PROBE_MAX_JUMP_ADC, &spike);
+        }
+        probe_finish_window(&prb);
+        assert(prb.ch[0].live_valid == 1U);
+    }
+
+    // LEO-03: Burst-start anchoring yields 8 sweeps per 4000 ms (500 ms interval, not 572 ms)
+    probe_ctx_t prb_cad;
+    probe_init(&prb_cad, 1000UL);
+    uint32_t t = 1000UL;
+    uint8_t sweeps = 0U;
+    for (uint16_t ms = 0U; ms < 4000U; ms++) {
+        if (probe_poll(&prb_cad, t + ms)) sweeps++;
+    }
+    assert(sweeps == 8U);
+
+    // LEO-04: Atomic paired slew push preserves equal counts + accepts 600 mA shunt load step
+    ina3221_ctx_t ina;
+    ina3221_init(&ina, 1000UL);
+    ina.ready = true;
+    bool sp = false;
+    uint16_t sv0 = (uint16_t)((uint16_t)1000 ^ 0x8000U);   // 100 mA
+    uint16_t sv1 = (uint16_t)((uint16_t)7000 ^ 0x8000U);   // 700 mA (+600 mA step!)
+    assert(win16_pair_push(&ina.ch[0].win_v, 24000U, MAX_JUMP_VBUS_MV,
+                           &ina.ch[0].win_sv_bias, sv0, MAX_JUMP_SH_10UV, &sp));
+    assert(win16_pair_push(&ina.ch[0].win_v, 24000U, MAX_JUMP_VBUS_MV,
+                           &ina.ch[0].win_sv_bias, sv1, MAX_JUMP_SH_10UV, &sp));
+    // Asymmetric Vbus jump must NOT increment win_sv_bias.cnt!
+    assert(!win16_pair_push(&ina.ch[0].win_v, 28000U, MAX_JUMP_VBUS_MV,
+                            &ina.ch[0].win_sv_bias, sv1, MAX_JUMP_SH_10UV, &sp));
+    assert(ina.ch[0].win_v.meta.cnt == ina.ch[0].win_sv_bias.meta.cnt && ina.ch[0].win_v.meta.cnt == 2U);
+
+    bmp280_ctx_t bmp;
+    bmp280_init(&bmp, 1000UL);
+    assert(win16_win32_pair_push(&bmp.win_t, 8000U, BMP280_MAX_JUMP_T,
+                                 &bmp.win_p, 101325UL, BMP280_MAX_JUMP_P_PA, &sp));
+    assert(!win16_win32_pair_push(&bmp.win_t, 8010U, BMP280_MAX_JUMP_T,
+                                  &bmp.win_p, 102000UL, BMP280_MAX_JUMP_P_PA, &sp));
+    assert(bmp.win_t.meta.cnt == 1U && bmp.win_p.cnt == 1U);
+
+    // LEO-11: Probe r_ohm out-of-range (< 20 Ohm) clears stale has_prev cleanly
+    win16_meta_t rmeta;
+    uint16_t rbuf[PROBE_WIN_CAP];
+    win16_meta_init(&rmeta, rbuf, PROBE_WIN_CAP, PROBE_MIN_VALID);
+    probe_test_feed_r(&rmeta, rbuf, 958U, 0U, 1023U, 65U);    // ~15075 Ohm
+    assert(rmeta.has_prev == 1U);
+    probe_test_feed_r(&rmeta, rbuf, 13U, 3U, 1020U, 1010U);   // ~10 Ohm (< 20 min) -> clears prev!
+    assert(rmeta.has_prev == 0U);
+
+    // LEO-12 & LEO-05: Embedded NUL in RX rejected + snapshot isolates Stage-3 usonic value
+    uart_init();
+    const char nul_pkt[] = "{\"ep\":1795292700\0}\n";
+    uart_test_feed_rx(nul_pkt, sizeof(nul_pkt) - 1U);
+    uint32_t eb = 0UL; bool es = false; uart_cmd_out_t cmd;
+    uart_poll_commands(1000UL, 10UL, &eb, &es, &cmd);
+    assert(!cmd.rx_event && !es);
+    // 49.7 d rollover after initial 60 s no-RX timeout stays faulted
+    assert(uart_has_link_fault(UART_RX_STALE_MS + 1UL));
+    assert(uart_has_link_fault(10UL));
+
+    // Snapshot test: mutate live usonic struct AFTER uart_emit_telemetry -> Stage-3 still emits 1250 mm!
+    sht40_ctx_t sht; ina3221_ctx_t ina2; rain_ctx_t rain; ultrasonic_ctx_t us; ds18b20_bus_t ds;
+    memset(&sht, 0, sizeof(sht)); memset(&ina2, 0, sizeof(ina2)); memset(&rain, 0, sizeof(rain));
+    memset(&us, 0, sizeof(us)); memset(&ds, 0, sizeof(ds));
+    us.live_valid = true; us.stat_cnt = 1U; us.live_mm = 1250U;
+    us.st_mm = (stat16_t){1250U, 1250U, 1250U};
+    stat16_t cpu_s = {85U, 85U, 85U};
+    telemetry_view_t v = {
+        .sht = &sht, .bmp = &bmp, .ds = &ds, .ina = &ina2, .prb = &prb_cad, .rain = &rain,
+        .usonic_st = &us.st_mm, .usonic_live_mm = us.live_mm,
+        .usonic_stat_cnt = us.stat_cnt, .usonic_valid = us.live_valid,
+        .cpu_st = &cpu_s, .cpu_live_off = 85U, .cpu_stat_cnt = 1U, .cpu_valid = true,
+        .uptime_s = 50UL, .epoch_s = 1795292700UL, .epoch_synced = true
+    };
+    bool started = false;
+    uart_emit_telemetry(&v, &started);
+    assert(started);
+    us.live_valid = false; // Simulate mid-TX fault mutation
+    char tx_snap[1200];
+    size_t slen = uart_test_drain_tx(tx_snap, sizeof(tx_snap));
+    assert(slen > 100U && strstr(tx_snap, "\"usonic\":{\"mm\":[1250,") != NULL);
+
+    // Rain MIN_VALID = 4 step recovery after jump settles without null
+    rain_ctx_t rstep;
+    rain_init(&rstep, 1000UL);
+    for (uint8_t i = 0U; i < 8U; i++) {
+        (void)win16_push(&rstep.win_adc, (i == 0U) ? 445U : 1023U, RAIN_MAX_JUMP_ADC, &sp);
+    }
+    rain_finish_window(&rstep);
+    assert(rstep.live_valid && rstep.live_adc == 1023U);
+}
+
 int main(void) {
     test_probes_raw();
     test_rain_sensor();
@@ -1483,6 +1599,7 @@ int main(void) {
     test_twi_sensors_e2e_and_ubsan();
     test_report1_regressions_and_rollover();
     test_phase3_audit_regressions();
+    test_report7_leonardo_fixes();
     printf("ALL FIRMWARE UNIT & ADVERSARIAL TESTS PASSED\n");
     return 0;
 }

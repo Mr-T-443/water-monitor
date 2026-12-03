@@ -29,6 +29,7 @@ static volatile uint8_t  rx_lines;
 static volatile bool     rx_overflow;
 
 static bool     rx_ever_seen;
+static bool     boot_rx_expired;
 static uint32_t last_rx_ok_ms;
 
 static void rx_push_byte(uint8_t c, bool hw_err) {
@@ -102,7 +103,8 @@ static inline void tx_flush(void) {
 }
 
 static void uart_get_ram_stats(uint16_t *used_out, uint16_t *free_out) {
-    uint16_t sp_val = (uint16_t)SP;
+    uint16_t sp_val = 0U;
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { sp_val = (uint16_t)SP; }
     uint16_t heap_val = (uint16_t)&__heap_start;
     uint16_t free_ram = (sp_val > heap_val) ? (uint16_t)(sp_val - heap_val) : 0U;
     uint16_t total_ram = (uint16_t)(RAMEND - RAMSTART + 1U);
@@ -120,6 +122,7 @@ void uart_init(void) {
     rx_lines = 0U;
     rx_overflow = false;
     rx_ever_seen = false;
+    boot_rx_expired = false;
     last_rx_ok_ms = 0UL;
 }
 
@@ -180,7 +183,10 @@ size_t uart_test_drain_tx(char *out, size_t cap) {
 #endif
 
 bool uart_has_link_fault(uint32_t now) {
-    if (!rx_ever_seen) return now > UART_RX_STALE_MS;
+    if (!rx_ever_seen) {
+        if (now > UART_RX_STALE_MS) boot_rx_expired = true;
+        return boot_rx_expired;
+    }
     return (uint32_t)(now - last_rx_ok_ms) > UART_RX_STALE_MS;
 }
 
@@ -334,6 +340,7 @@ static bool rx_pop_line(char *dst, uint8_t cap) {
             return true;
         }
         if (c == '\r') continue;
+        if (c == '\0') { overflow = true; continue; }
         if (idx + 1U < cap) dst[idx++] = (char)c;
         else overflow = true;
     }
@@ -692,13 +699,13 @@ static void tx_rain_section(const rain_ctx_t *r) {
     tx_putc('}');
 }
 
-static void tx_usonic_section(const ultrasonic_ctx_t *u) {
-    if (!u || !u->live_valid || u->stat_cnt == 0U) {
+static void tx_usonic_section(const telemetry_view_t *v) {
+    if (!v || !v->usonic_st || !v->usonic_valid || v->usonic_stat_cnt == 0U) {
         tx_put_p(P_US_NULL);
         return;
     }
     tx_put_p(P_US_HEAD);
-    tx_arr16(&u->st_mm, u->live_mm, u->stat_cnt, FMT16_U16);
+    tx_arr16(v->usonic_st, v->usonic_live_mm, v->usonic_stat_cnt, FMT16_U16);
     tx_putc('}');
 }
 
@@ -712,7 +719,7 @@ static void tx_emit_tail(const telemetry_view_t *v) {
     tx_ina3221_section(v->ina);
     tx_probes_section(v->prb);
     tx_rain_section(v->rain);
-    tx_usonic_section(v->usonic);
+    tx_usonic_section(v);
     tx_put_p(P_CPU_HEAD);
     if (v->cpu_valid && v->cpu_stat_cnt > 0U) {
         tx_arr16(v->cpu_st, v->cpu_live_off, v->cpu_stat_cnt, FMT16_CPU);

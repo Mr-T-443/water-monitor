@@ -188,7 +188,8 @@ void led_poll(uint32_t now, bool tx_active) {
         pulse_start_ms = now;
         led_st.pulse_active = 1U;
     }
-    if (led_st.polled_once && now == last_led_ms && (!tx_active || was_pulsing)) {
+    if (led_st.polled_once && (uint32_t)(now - last_led_ms) < LED_POLL_INTERVAL_MS &&
+        (!tx_active || was_pulsing)) {
         return;
     }
     last_led_ms = now;

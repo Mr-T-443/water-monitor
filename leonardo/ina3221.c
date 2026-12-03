@@ -79,12 +79,17 @@ void ina3221_on_bus_timeout(ina3221_ctx_t *m) {
     m->state = INA_IDLE;
 }
 
+static int16_t sign_extend_13(uint16_t v) {
+    v &= 0x1FFFU;
+    return (v & 0x1000U) ? (int16_t)(v | 0xE000U) : (int16_t)v;
+}
+
 static bool ina3221_parse_pair(uint16_t raw_sh, uint16_t raw_bus,
                                int16_t *sh_out, uint16_t *v_out) {
     if ((raw_sh & 0x0007U) != 0U || (raw_bus & 0x0007U) != 0U) return false;
-    int16_t sh_10uv = (int16_t)(((int16_t)raw_sh >> 3) * 4);
-    int16_t bus_raw = (int16_t)raw_bus >> 3;
-    if (bus_raw < 0 || sh_10uv < INA3221_SH_MIN_10UV || sh_10uv > INA3221_SH_MAX_10UV) {
+    int16_t sh_10uv = (int16_t)(sign_extend_13((uint16_t)(raw_sh >> 3)) * 4);
+    int16_t bus_raw = sign_extend_13((uint16_t)(raw_bus >> 3));
+    if (bus_raw < 0 || sh_10uv < -INA3221_SH_MAX_10UV || sh_10uv > INA3221_SH_MAX_10UV) {
         return false;
     }
     uint16_t v_mv = (uint16_t)((uint16_t)bus_raw * 8U);
@@ -114,12 +119,10 @@ static void ina3221_accept_channel(ina3221_ch_t *ch, uint16_t raw_sh, uint16_t r
     }
 
     uint16_t sv_bias = (uint16_t)((uint16_t)sh_10uv ^ 0x8000U);
-    bool spike_v = false;
-    bool spike_sv = false;
-    bool ok_v = win16_push(&ch->win_v, v_mv, MAX_JUMP_VBUS_MV, &spike_v);
-    bool ok_sv = win16_push(&ch->win_sv_bias, sv_bias, MAX_JUMP_SH_10UV, &spike_sv);
-    if (!ok_v || !ok_sv) {
-        if ((spike_v || spike_sv) && ++ch->err_streak >= INA3221_MAX_ERR) {
+    bool spike = false;
+    if (!win16_pair_push(&ch->win_v, v_mv, MAX_JUMP_VBUS_MV,
+                         &ch->win_sv_bias, sv_bias, MAX_JUMP_SH_10UV, &spike)) {
+        if (spike && ++ch->err_streak >= INA3221_MAX_ERR) {
             ina3221_ch_fault(ch);
         }
         return;
@@ -160,19 +163,28 @@ static void ina3221_step_wait(ina3221_ctx_t *m, uint32_t now) {
             ina3221_fail(m);
             m->state = INA_IDLE;
         }
-    } else if (m->state == INA_CONV_WAIT && elapsed >= INA3221_CONV_MS) {
-        m->io[0] = INA3221_REG_MASK;
-        if (twi_acquire(TWI_OWNER_INA3221, addr, m->io, 1U, false, now)) {
-            m->state = INA_MASK_TX;
-        } else if (elapsed > 220UL) {
-            ina3221_fail(m);
-            m->state = INA_IDLE;
+    } else if (m->state == INA_CONV_WAIT) {
+        uint32_t next_due = INA3221_CONV_MS + (uint32_t)m->mask_retries * INA3221_RETRY_PACE_MS;
+        if (elapsed >= next_due) {
+            m->io[0] = INA3221_REG_MASK;
+            if (twi_acquire(TWI_OWNER_INA3221, addr, m->io, 1U, false, now)) {
+                m->state = INA_MASK_TX;
+            } else if (elapsed > 220UL) {
+                ina3221_fail(m);
+                m->state = INA_IDLE;
+            }
         }
     }
 }
 
-static void ina3221_start_read16(ina3221_ctx_t *m, uint8_t addr, uint8_t next_state, uint32_t now) {
-    if (twi_acquire(TWI_OWNER_INA3221, addr, m->io, 2U, true, now)) m->state = next_state;
+static void ina3221_acquire_or_fail(ina3221_ctx_t *m, uint8_t addr, uint8_t len,
+                                    bool is_read, uint8_t next_state, uint32_t now) {
+    if (twi_acquire(TWI_OWNER_INA3221, addr, m->io, len, is_read, now)) {
+        m->state = next_state;
+    } else {
+        ina3221_fail(m);
+        m->state = INA_IDLE;
+    }
 }
 
 static void ina3221_step_probe_bus(ina3221_ctx_t *m, uint32_t now) {
@@ -183,13 +195,13 @@ static void ina3221_step_probe_bus(ina3221_ctx_t *m, uint32_t now) {
         m->t_mark = now;
         m->state = INA_RST_WAIT;
     } else if (m->state == INA_MFG_TX) {
-        ina3221_start_read16(m, addr, INA_MFG_RX, now);
+        ina3221_acquire_or_fail(m, addr, 2U, true, INA_MFG_RX, now);
     } else if (m->state == INA_MFG_RX) {
         if (unpack_u16_be(m->io) != INA3221_MFG_ID) { ina3221_fail(m); m->state = INA_IDLE; return; }
         m->io[0] = INA3221_REG_DIE_ID;
-        if (twi_acquire(TWI_OWNER_INA3221, addr, m->io, 1U, false, now)) m->state = INA_DIE_TX;
+        ina3221_acquire_or_fail(m, addr, 1U, false, INA_DIE_TX, now);
     } else if (m->state == INA_DIE_TX) {
-        ina3221_start_read16(m, addr, INA_DIE_RX, now);
+        ina3221_acquire_or_fail(m, addr, 2U, true, INA_DIE_RX, now);
     } else if (m->state == INA_DIE_RX) {
         if (unpack_u16_be(m->io) != INA3221_DIE_ID) { ina3221_fail(m); m->state = INA_IDLE; return; }
         m->ready = true; m->fault = false; m->err_streak = 0;
@@ -203,13 +215,14 @@ static void ina3221_on_mask_rx(ina3221_ctx_t *m, uint8_t addr, uint32_t now) {
             ina3221_fail(m);
             m->state = INA_IDLE;
         } else {
+            if (m->mask_retries < 250U) m->mask_retries++;
             m->state = INA_CONV_WAIT;
         }
         return;
     }
     m->reg_idx = 0;
     m->io[0] = INA3221_REG_CH1_SH;
-    if (twi_acquire(TWI_OWNER_INA3221, addr, m->io, 1U, false, now)) m->state = INA_REG_TX;
+    ina3221_acquire_or_fail(m, addr, 1U, false, INA_REG_TX, now);
 }
 
 static void ina3221_on_reg_rx(ina3221_ctx_t *m, uint8_t addr, uint32_t now) {
@@ -222,7 +235,7 @@ static void ina3221_on_reg_rx(ina3221_ctx_t *m, uint8_t addr, uint32_t now) {
     m->reg_idx++;
     if (m->reg_idx < 6U) {
         m->io[0] = (uint8_t)(INA3221_REG_CH1_SH + m->reg_idx);
-        if (twi_acquire(TWI_OWNER_INA3221, addr, m->io, 1U, false, now)) m->state = INA_REG_TX;
+        ina3221_acquire_or_fail(m, addr, 1U, false, INA_REG_TX, now);
         return;
     }
     m->err_streak = 0;
@@ -234,10 +247,13 @@ static void ina3221_step_read_bus(ina3221_ctx_t *m, uint32_t now) {
     uint8_t addr = (uint8_t)(INA3221_ADDR_BASE + m->addr_idx);
     if (twi_has_error()) { ina3221_fail(m); m->state = INA_IDLE; return; }
 
-    if (m->state == INA_TRIG_TX) m->state = INA_CONV_WAIT;
-    else if (m->state == INA_MASK_TX) ina3221_start_read16(m, addr, INA_MASK_RX, now);
+    if (m->state == INA_TRIG_TX) {
+        m->t_mark = now;
+        m->mask_retries = 0U;
+        m->state = INA_CONV_WAIT;
+    } else if (m->state == INA_MASK_TX) ina3221_acquire_or_fail(m, addr, 2U, true, INA_MASK_RX, now);
     else if (m->state == INA_MASK_RX) ina3221_on_mask_rx(m, addr, now);
-    else if (m->state == INA_REG_TX) ina3221_start_read16(m, addr, INA_REG_RX, now);
+    else if (m->state == INA_REG_TX) ina3221_acquire_or_fail(m, addr, 2U, true, INA_REG_RX, now);
     else if (m->state == INA_REG_RX) ina3221_on_reg_rx(m, addr, now);
 }
 

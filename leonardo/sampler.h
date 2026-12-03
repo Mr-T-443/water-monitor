@@ -62,6 +62,12 @@ void win32_reset(win32_t *w, bool clear_history);
 bool win32_push(win32_t *w, uint32_t val, uint32_t max_jump, bool *spike_fault);
 bool win32_finish(win32_t *w, uint32_t *live_out);
 
+/* Atomic dual-channel slew guards (commit both windows iff both pass) */
+bool win16_pair_push(win16_t *a, uint16_t va, uint16_t max_ja,
+                     win16_t *b, uint16_t vb, uint16_t max_jb, bool *spike_fault);
+bool win16_win32_pair_push(win16_t *a, uint16_t va, uint16_t max_ja,
+                           win32_t *b, uint32_t vb, uint32_t max_jb, bool *spike_fault);
+
 /* ============================================================================
  * 3. O(1) 24-HOUR ROLLING ACCUMULATOR HELPERS
  * ========================================================================== */

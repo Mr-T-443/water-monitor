@@ -23,7 +23,8 @@ typedef struct {
 enum {
     DS_IDLE, DS_CFG_RESET, DS_CFG_SEND, DS_CONVERT_WAIT,
     DS_READ_START, DS_READ_TX, DS_READ_RX,
-    DS_SCAN_RESET, DS_SCAN_CMD, DS_SCAN_BIT
+    DS_SCAN_RESET, DS_SCAN_CMD, DS_SCAN_BIT,
+    DS_CONV_ROM, DS_CONV_CMD
 };
 
 #ifdef __AVR__
@@ -121,7 +122,7 @@ static void ow_write_bit(uint8_t bit) {
     if (bit) {
         _delay_us(60);
     } else {
-        _delay_us(65);
+        _delay_us(62);
         ow_release();
         _delay_us(5);
     }
@@ -484,6 +485,7 @@ bool ds18b20_set_water_rom(ds18b20_bus_t *b, const uint8_t rom[8], uint32_t now)
     w->present = 1U;
     ow_release();
     b->state = DS_IDLE;
+    b->scan.scan_due = 1U;
     b->t_samp = now - DS18B20_SAMPLE_MS;
     return true;
 }
@@ -497,7 +499,6 @@ void ds18b20_reset_water_rom(ds18b20_bus_t *b, uint32_t now) {
 static void ds_dev_fail(ds18b20_dev_t *d) {
     d->fault = 1U;
     d->configured = 0U;
-    d->cfg_tries = 0U;
     if (++d->err_streak >= DS18B20_MAX_ERR) {
         d->err_streak = 0;
         d->present = 0U;
@@ -731,7 +732,7 @@ static bool ds_start_next_read(ds18b20_bus_t *b, uint8_t start_idx) {
 }
 
 static void ds_handle_bus_loss(ds18b20_bus_t *b) {
-    b->bus_fault = !ow_bus_recover();
+    b->bus_fault = ow_is_idle_high() ? true : !ow_bus_recover();
     for (uint8_t i = 0; i < DS18B20_MAX_DEVS; i++) {
         if (b->dev[i].enabled) ds_dev_fail(&b->dev[i]);
     }
@@ -755,10 +756,7 @@ static void ds_step_idle(ds18b20_bus_t *b, uint32_t now) {
     }
 
     b->bus_fault = false;
-    ow_write_byte(OW_CMD_SKIP_ROM);
-    ow_write_byte(OW_CMD_CONVERT_T);
-    b->t_conv = now;
-    b->state = DS_CONVERT_WAIT;
+    b->state = DS_CONV_ROM;
 }
 
 static void ds_step_cfg_reset(ds18b20_bus_t *b) {
@@ -815,8 +813,15 @@ static void ds_step_read_rx(ds18b20_bus_t *b) {
     }
 }
 
-static void ds_step_io(ds18b20_bus_t *b) {
-    if (b->state == DS_CFG_SEND) {
+static void ds_step_io(ds18b20_bus_t *b, uint32_t now) {
+    if (b->state == DS_CONV_ROM) {
+        ow_write_byte(OW_CMD_SKIP_ROM);
+        b->state = DS_CONV_CMD;
+    } else if (b->state == DS_CONV_CMD) {
+        ow_write_byte(OW_CMD_CONVERT_T);
+        b->t_conv = now;
+        b->state = DS_CONVERT_WAIT;
+    } else if (b->state == DS_CFG_SEND) {
         ow_write_byte(b->frame.tx[b->io_idx++]);
         if (b->io_idx >= 13U) {
             b->dev[b->active_idx].configured = 1U;
@@ -853,7 +858,7 @@ void ds18b20_poll(ds18b20_bus_t *b, uint32_t now) {
         }
         return;
     }
-    ds_step_io(b);
+    ds_step_io(b, now);
 }
 
 void ds18b20_finish_window(ds18b20_bus_t *b, uint32_t now) {

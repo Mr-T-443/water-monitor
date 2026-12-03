@@ -12,6 +12,7 @@ typedef struct {
     uint8_t      live_valid : 1;
     uint8_t      fault      : 1;
     uint32_t     t_samp;
+    uint32_t     t_step;
     stat16_t     st_t;
     uint16_t     stat_cnt;
     uint32_t     stat_epoch_ms;

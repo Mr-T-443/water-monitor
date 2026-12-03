@@ -23,6 +23,7 @@ typedef struct {
     uint8_t      io[3];
     uint16_t     raw_sh;
     uint8_t      err_streak;
+    uint8_t      mask_retries;
     uint8_t      ready       : 1;
     uint8_t      fault       : 1;
     uint8_t      need_reinit : 1;

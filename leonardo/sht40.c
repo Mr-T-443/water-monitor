@@ -42,15 +42,10 @@ void sht40_on_bus_timeout(sht40_ctx_t *c) {
 }
 
 static void sht40_accept_sample(sht40_ctx_t *c, uint16_t t_off, uint16_t rh) {
-    bool spike_t = false;
-    bool spike_rh = false;
-    bool ok_t = win16_push(&c->win_t, t_off, SHT40_MAX_JUMP_T, &spike_t);
-    bool ok_rh = win16_push(&c->win_rh, rh, SHT40_MAX_JUMP_RH, &spike_rh);
-
-    if (!ok_t || !ok_rh) {
-        if (spike_t || spike_rh) {
-            sht40_record_sample_err(c);
-        }
+    bool spike = false;
+    if (!win16_pair_push(&c->win_t, t_off, SHT40_MAX_JUMP_T,
+                         &c->win_rh, rh, SHT40_MAX_JUMP_RH, &spike)) {
+        if (spike) sht40_record_sample_err(c);
         return;
     }
 
@@ -176,8 +171,8 @@ static void sht40_on_tx_done(sht40_ctx_t *c, uint32_t now) {
         return;
     }
     if (c->state == SHT_RESET_TX) { c->t_mark = now; c->state = SHT_RESET_WAIT; }
-    else if (c->state == SHT_MEAS_TX) { c->state = SHT_MEAS_WAIT; }
-    else if (c->state == SHT_HEAT_TX) { c->state = SHT_HEAT_WAIT; }
+    else if (c->state == SHT_MEAS_TX) { c->t_mark = now; c->state = SHT_MEAS_WAIT; }
+    else if (c->state == SHT_HEAT_TX) { c->t_heat = now; c->state = SHT_HEAT_WAIT; }
 }
 
 static void sht40_step_bus_done(sht40_ctx_t *c, uint32_t now) {

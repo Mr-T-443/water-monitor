@@ -32,6 +32,7 @@ typedef struct {
     uint8_t     burst_active  : 1;
     uint8_t     fault         : 1;
     uint32_t    t_mark;
+    uint32_t    t_burst;
 } probe_ctx_t;
 
 void     probe_init(probe_ctx_t *p, uint32_t now);
@@ -40,6 +41,8 @@ void     probe_finish_window(probe_ctx_t *p);
 bool     probe_is_adc_busy(const probe_ctx_t *p);
 
 /* Pure fixed-point math helpers exposed for host unit & boundary verification */
+bool     probe_pair_rails_ok(uint16_t adc_bf, uint16_t adc_af,
+                             uint16_t adc_ar, uint16_t adc_br, bool is_adj);
 uint16_t probe_calc_r1_ohm(uint16_t adc_pk_f, uint16_t adc_p0_f,
                            uint16_t adc_p0_r, uint16_t adc_pk_r);
 uint16_t probe_adc_to_mv(uint16_t adc);

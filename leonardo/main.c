@@ -89,11 +89,20 @@ static void cpu_temp_record_raw(cpu_temp_t *c, uint16_t raw) {
     c->err_streak = 0;
 }
 
+static void cpu_temp_step_start(cpu_temp_t *c, uint32_t now) {
+    uint32_t el = now - c->t_samp;
+    if (el < CPU_TEMP_SAMPLE_MS) return;
+    c->t_samp = (el < (2UL * CPU_TEMP_SAMPLE_MS)) ? (c->t_samp + CPU_TEMP_SAMPLE_MS) : now;
+    c->t_step = now;
+    adc_hal_start_cpu_temp();
+    c->phase = 1U;
+}
+
 static void cpu_temp_poll(cpu_temp_t *c, uint32_t now, bool adc_busy_external) {
     if (adc_busy_external) return;
 
     if (c->phase == 2U) {
-        if ((now - c->t_samp) >= CPU_TEMP_AVCC_SETTLE_MS) {
+        if ((now - c->t_step) >= CPU_TEMP_AVCC_SETTLE_MS) {
             adc_hal_discard_avcc();
             c->phase = 0U;
         }
@@ -101,15 +110,12 @@ static void cpu_temp_poll(cpu_temp_t *c, uint32_t now, bool adc_busy_external) {
     }
 
     if (c->phase == 0U) {
-        if ((now - c->t_samp) < CPU_TEMP_SAMPLE_MS) return;
-        c->t_samp = now;
-        adc_hal_start_cpu_temp();
-        c->phase = 1U;
+        cpu_temp_step_start(c, now);
         return;
     }
 
-    if ((now - c->t_samp) < CPU_TEMP_REF_SETTLE_MS) return;
-    c->t_samp = now;
+    if ((now - c->t_step) < CPU_TEMP_REF_SETTLE_MS) return;
+    c->t_step = now;
     c->phase = 2U;
 
     uint16_t raw = 0U;
@@ -128,7 +134,7 @@ static void cpu_temp_finish_window(cpu_temp_t *c, uint32_t now) {
     if (win16_meta_finish(&c->win_meta, c->win_buf, &c->live_off)) {
         c->live_valid = true;
         stat16_push(&c->st_t, c->live_off, c->stat_cnt);
-        c->stat_cnt++;
+        if (c->stat_cnt < UINT16_MAX) c->stat_cnt++;
     } else {
         c->live_valid = false;
     }
@@ -149,7 +155,7 @@ static void hw_init(uint8_t *mcusr_out) {
     PLLCSR = 0;
 
     PRR0 = (1 << PRSPI);
-    PRR1 = (1 << PRUSB) | (1 << PRTIM3) | (1 << PRTIM4);
+    PRR1 = (1 << PRUSB) | (1 << PRTIM4); // Timer3 un-gated cleanly when ultrasonic_init() runs
 
     // Pull up unused inputs (SPI header PB0..PB3, TXLED PD5; PE2/HWB has external 10k pull-down)
     PORTB |= (uint8_t)((1U << PB0) | (1U << PB1) | (1U << PB2) | (1U << PB3));
@@ -194,12 +200,11 @@ static void check_reboot_trigger(uint32_t up, bool reboot_req) {
 static void update_system_fault_led(uint32_t now, const sht40_ctx_t *sht_c,
                                     const bmp280_ctx_t *bmp_c, const ina3221_ctx_t *ina_c,
                                     const ds18b20_bus_t *ds_b, const probe_ctx_t *prb_c,
-                                    const rain_ctx_t *rain_c, const ultrasonic_ctx_t *usonic_c,
-                                    const cpu_temp_t *cpu_c) {
+                                    const rain_ctx_t *rain_c, const ultrasonic_ctx_t *usonic_c) {
     bool link_down = uart_has_link_fault(now);
-    bool all_dead = sht_c->fault && bmp_c->fault && ina_c->fault && ds_b->bus_fault &&
-                    prb_c->fault && rain_c->fault && usonic_c->fault && cpu_c->fault;
-    led_set_critical_fault(link_down || all_dead);
+    bool all_ext_dead = sht_c->fault && bmp_c->fault && ina_c->fault && ds_b->bus_fault &&
+                        prb_c->fault && rain_c->fault && usonic_c->fault;
+    led_set_critical_fault(link_down || all_ext_dead);
 }
 
 static sht40_ctx_t      sht;
@@ -215,6 +220,14 @@ int main(void) __attribute__((OS_main));
 static uint8_t wrom_pend_op;
 static uint8_t wrom_pend_rom[8];
 
+static void service_deferred_wrom(uint32_t now) {
+    if (wrom_pend_op == 0U || uart_is_tx_active() || twi_is_busy()) return;
+    uint8_t op = wrom_pend_op;
+    wrom_pend_op = 0U;
+    if (op == 2U) ds18b20_reset_water_rom(&ds, now);
+    else          (void)ds18b20_set_water_rom(&ds, wrom_pend_rom, now);
+}
+
 AVR_NOINLINE static void handle_uart_commands(uint32_t now, uint32_t up, uint32_t *epoch_base,
                                               bool *epoch_synced, bool *reboot_req) {
     uart_cmd_out_t cmd;
@@ -227,13 +240,10 @@ AVR_NOINLINE static void handle_uart_commands(uint32_t now, uint32_t up, uint32_
         memcpy(wrom_pend_rom, cmd.wrom, 8U);
         wrom_pend_op = 1U;
     }
-    if (wrom_pend_op != 0U && !uart_is_tx_stage1()) {
-        uint8_t op = wrom_pend_op;
-        wrom_pend_op = 0U;
-        if (op == 2U) ds18b20_reset_water_rom(&ds, now);
-        else          (void)ds18b20_set_water_rom(&ds, wrom_pend_rom, now);
+    service_deferred_wrom(now);
+    if (wrom_pend_op == 0U) {
+        check_reboot_trigger(up, *reboot_req);
     }
-    check_reboot_trigger(up, *reboot_req);
 }
 
 AVR_NOINLINE static void emit_window_telemetry(uint32_t now, uint32_t epoch_base,
@@ -250,20 +260,23 @@ AVR_NOINLINE static void emit_window_telemetry(uint32_t now, uint32_t epoch_base
     uint32_t up_now = uptime_s();
     bool tx_started = false;
     telemetry_view_t view = {
-        .sht          = &sht,
-        .bmp          = &bmp,
-        .ds           = &ds,
-        .ina          = &ina,
-        .prb          = &prb,
-        .rain         = &rain,
-        .usonic       = &usonic,
-        .cpu_st       = &cpu.st_t,
-        .cpu_live_off = cpu.live_off,
-        .cpu_stat_cnt = cpu.stat_cnt,
-        .cpu_valid    = cpu.live_valid,
-        .uptime_s     = up_now,
-        .epoch_s      = up_now + epoch_base,
-        .epoch_synced = epoch_synced
+        .sht             = &sht,
+        .bmp             = &bmp,
+        .ds              = &ds,
+        .ina             = &ina,
+        .prb             = &prb,
+        .rain            = &rain,
+        .usonic_st       = &usonic.st_mm,
+        .usonic_live_mm  = usonic.live_mm,
+        .usonic_stat_cnt = usonic.stat_cnt,
+        .usonic_valid    = usonic.live_valid,
+        .cpu_st          = &cpu.st_t,
+        .cpu_live_off    = cpu.live_off,
+        .cpu_stat_cnt    = cpu.stat_cnt,
+        .cpu_valid       = cpu.live_valid,
+        .uptime_s        = up_now,
+        .epoch_s         = up_now + epoch_base,
+        .epoch_synced    = epoch_synced
     };
     uart_emit_telemetry(&view, &tx_started);
     if (tx_started) led_notify_tx(now);
@@ -301,7 +314,7 @@ int main(void) {
         sht40_poll(&sht, now);
         bmp280_poll(&bmp, now);
         ina3221_poll(&ina, now);
-        ds18b20_poll(&ds, now);
+        if (!uart_is_tx_stage1()) ds18b20_poll(&ds, now);
         ultrasonic_poll(&usonic, now);
 
         bool cpu_busy = cpu_temp_is_busy(&cpu);
@@ -318,7 +331,7 @@ int main(void) {
             emit_window_telemetry(now, epoch_base, epoch_synced);
         }
 
-        update_system_fault_led(now, &sht, &bmp, &ina, &ds, &prb, &rain, &usonic, &cpu);
+        update_system_fault_led(now, &sht, &bmp, &ina, &ds, &prb, &rain, &usonic);
         led_poll(now, uart_is_tx_active());
     }
 }

@@ -190,15 +190,10 @@ void bmp280_on_bus_timeout(bmp280_ctx_t *b) {
 }
 
 static void bmp280_accept_sample(bmp280_ctx_t *b, uint16_t t_off, uint32_t p_pa) {
-    bool spike_t = false;
-    bool spike_p = false;
-    bool ok_t = win16_push(&b->win_t, t_off, BMP280_MAX_JUMP_T, &spike_t);
-    bool ok_p = win32_push(&b->win_p, p_pa, BMP280_MAX_JUMP_P_PA, &spike_p);
-
-    if (!ok_t || !ok_p) {
-        if (spike_t || spike_p) {
-            bmp280_record_sample_err(b);
-        }
+    bool spike = false;
+    if (!win16_win32_pair_push(&b->win_t, t_off, BMP280_MAX_JUMP_T,
+                               &b->win_p, p_pa, BMP280_MAX_JUMP_P_PA, &spike)) {
+        if (spike) bmp280_record_sample_err(b);
         return;
     }
 
@@ -282,12 +277,22 @@ static void bmp280_step_wait(bmp280_ctx_t *b, uint32_t now) {
 }
 
 static void bmp280_start_reg_read(bmp280_ctx_t *b, uint8_t len, uint8_t next_state, uint32_t now) {
-    if (twi_acquire(TWI_OWNER_BMP280, b->addr, b->io, len, true, now)) b->state = next_state;
+    if (twi_acquire(TWI_OWNER_BMP280, b->addr, b->io, len, true, now)) {
+        b->state = next_state;
+    } else {
+        bmp280_fail(b);
+        b->state = BMP_IDLE;
+    }
 }
 
 static void bmp280_start_reg_addr(bmp280_ctx_t *b, uint8_t reg, uint8_t next_state, uint32_t now) {
     b->io[0] = reg;
-    if (twi_acquire(TWI_OWNER_BMP280, b->addr, b->io, 1U, false, now)) b->state = next_state;
+    if (twi_acquire(TWI_OWNER_BMP280, b->addr, b->io, 1U, false, now)) {
+        b->state = next_state;
+    } else {
+        bmp280_fail(b);
+        b->state = BMP_IDLE;
+    }
 }
 
 static void bmp280_step_init_bus(bmp280_ctx_t *b, uint32_t now) {
@@ -328,7 +333,12 @@ static void bmp280_on_cal2_rx(bmp280_ctx_t *b, uint32_t now) {
     }
     b->io[0] = BMP280_REG_CONFIG; b->io[1] = BMP280_CFG_IIR16;
     b->io[2] = BMP280_REG_CTRL;   b->io[3] = BMP280_CTRL_SLEEP;
-    if (twi_acquire(TWI_OWNER_BMP280, b->addr, b->io, 4U, false, now)) b->state = BMP_CFG_TX;
+    if (twi_acquire(TWI_OWNER_BMP280, b->addr, b->io, 4U, false, now)) {
+        b->state = BMP_CFG_TX;
+    } else {
+        bmp280_fail(b);
+        b->state = BMP_IDLE;
+    }
 }
 
 static void bmp280_step_cal_bus(bmp280_ctx_t *b, uint32_t now) {
@@ -353,6 +363,7 @@ static void bmp280_step_run_bus(bmp280_ctx_t *b, uint32_t now) {
         b->ready = true; b->fault = false; b->err_streak = 0;
         b->t_mark = now - BMP280_SAMPLE_MS; b->state = BMP_IDLE;
     } else if (b->state == BMP_FORCE_TX) {
+        b->t_mark = now;
         b->state = BMP_MEAS_WAIT;
     } else if (b->state == BMP_DATA_TX) {
         bmp280_start_reg_read(b, 6U, BMP_DATA_RX, now);

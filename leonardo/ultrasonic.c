@@ -104,18 +104,20 @@ static void usonic_hw_init(void) {
 }
 
 static bool usonic_hw_pop_byte(uint8_t *out, bool *ferr_out) {
+    uint8_t tail = rx_ring_tail;
+    if (tail != rx_ring_head) {
+        *out = rx_ring[tail];
+        rx_ring_tail = (uint8_t)((tail + 1U) & USONIC_RX_RING_MASK);
+        return true;
+    }
+
     bool ferr = false;
     ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
         ferr = rx_isr_ferr;
         rx_isr_ferr = false;
     }
     if (ferr) *ferr_out = true;
-
-    uint8_t tail = rx_ring_tail;
-    if (tail == rx_ring_head) return false;
-    *out = rx_ring[tail];
-    rx_ring_tail = (uint8_t)((tail + 1U) & USONIC_RX_RING_MASK);
-    return true;
+    return false;
 }
 #else
 static void usonic_hw_init(void) {}
