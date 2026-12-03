@@ -163,6 +163,16 @@ bool espnow_rx_rtt_0p1ms(const espnow_rx_t *ctx, uint16_t *rtt_out) {
     return true;
 }
 
+void espnow_rx_record_ping_miss(espnow_rx_t *ctx) {
+    if (!ctx) return;
+    ctx->ping_inflight = false;
+    if (ctx->ping_miss_streak < 255U) ctx->ping_miss_streak++;
+    if (ctx->ping_miss_streak >= 3U) {
+        ctx->rtt_valid = false;
+        ctx->hello_acked = false;
+    }
+}
+
 bool espnow_rx_consume(espnow_rx_t *ctx, watlvl_espnow_pkt_t *out) {
     if (!ctx || !out || !ctx->rx_pending) return false;
     __asm__ __volatile__("" ::: "memory");
@@ -273,6 +283,9 @@ bool espnow_rx_set_peer_mac(espnow_rx_t *ctx, const uint8_t mac[6]) {
     ctx->configured = true;
     ctx->hello_acked = false;
     ctx->rtt_valid = false;
+    ctx->ping_inflight = false;
+    ctx->ping_miss_streak = 0U;
+    ctx->pong_pending = false;
     sync_rx_peer_registration(ctx);
     return true;
 #else
@@ -358,34 +371,33 @@ static void sync_rx_channel(espnow_rx_t *ctx, bool wifi_connected, bool wifi_sca
 }
 
 #if ESPNOW_ENABLED
-static void step_rx_diag_ping(espnow_rx_t *ctx, uint32_t now_ms, bool ota_busy) {
+static void step_rx_diag_ping(espnow_rx_t *ctx, uint32_t now_ms) {
     if (ctx->ping_inflight) {
         if (elapsed_ms_safe(now_ms, ctx->ping_tx_ms) >= ESPNOW_PING_TIMEOUT_MS) {
-            ctx->ping_inflight = false;
-            if (++ctx->ping_miss_streak >= 3U) ctx->rtt_valid = false;
+            espnow_rx_record_ping_miss(ctx);
         }
         return;
     }
-    if (!ota_busy && elapsed_ms_safe(now_ms, ctx->last_ping_ms) >= ESPNOW_PING_INTERVAL_MS) {
+    if (elapsed_ms_safe(now_ms, ctx->last_ping_ms) >= ESPNOW_PING_INTERVAL_MS) {
         ctx->last_ping_ms = now_ms;
         if (++ctx->ping_seq == 0UL) ctx->ping_seq = 1UL;
         ctx->ping_tx_ms = now_ms;
         ctx->ping_tx_us = micros();
         ctx->ping_inflight = true;
         if (!send_diag_pkt(ctx, ESPNOW_DIAG_PING, ctx->ping_seq)) {
-            ctx->ping_inflight = false;
+            espnow_rx_record_ping_miss(ctx);
         }
     }
 }
 
-static void poll_diag_ping(espnow_rx_t *ctx, uint32_t now_ms, bool ota_busy) {
-    if (!ctx->configured || !ctx->peer_added) return;
+static void poll_diag_ping(espnow_rx_t *ctx, uint32_t now_ms, bool ota_busy, bool wifi_scanning) {
+    if (!ctx->configured || !ctx->peer_added || ota_busy || wifi_scanning) return;
     if (ctx->pong_pending) {
         uint32_t tok = ctx->pong_token;
         ctx->pong_pending = false;
         (void)send_diag_pkt(ctx, ESPNOW_DIAG_PONG, tok);
     }
-    step_rx_diag_ping(ctx, now_ms, ota_busy);
+    step_rx_diag_ping(ctx, now_ms);
 }
 #endif
 
@@ -405,7 +417,7 @@ void espnow_rx_poll(espnow_rx_t *ctx, uint32_t now_ms, bool wifi_connected,
             send_startup_hello(ctx, now_ms);
         }
     }
-    poll_diag_ping(ctx, now_ms, ota_busy);
+    poll_diag_ping(ctx, now_ms, ota_busy, wifi_scanning);
 #else
     (void)ctx; (void)now_ms; (void)wifi_connected; (void)wifi_scanning; (void)ota_busy;
 #endif

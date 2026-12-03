@@ -238,9 +238,11 @@ static void fill_hist_check_midnight_reset(pump_ctrl_t *ctx, bool epoch_valid, u
 static void fill_hist_arm(pump_ctrl_t *ctx, pump_run_reason_t reason,
                           uint32_t now_ms, bool epoch_valid, uint32_t epoch_s) {
     if (!ctx->lvl_valid || ctx->level != 0U) {
+        if (ctx->fill_hist.track_active) ctx->fill_hist.dirty = true;
         ctx->fill_hist.track_active = false;
         return;
     }
+    if (!ctx->fill_hist.track_active) ctx->fill_hist.dirty = true;
     ctx->fill_hist.track_active = true;
     ctx->fill_hist.track_start_ms = now_ms;
     ctx->fill_hist.track_start_epoch_s = epoch_valid ? epoch_s : 0UL;
@@ -344,7 +346,10 @@ static void stop_pump_internal(pump_ctrl_t *ctx, uint32_t now_ms, pump_event_t e
     ctx->run_reason = RUN_REASON_NONE;
     ctx->fill_verified = false;
     ctx->fill_start_lvl_known = false;
-    ctx->fill_hist.track_active = false;
+    if (ctx->fill_hist.track_active) {
+        ctx->fill_hist.track_active = false;
+        ctx->fill_hist.dirty = true;
+    }
     if (evt != PUMP_EVT_NONE) push_evt(ctx, evt);
 }
 

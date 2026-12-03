@@ -499,7 +499,7 @@ size_t mqtt_format_fill_history_jsonl(char *buf, size_t cap, const pump_ctrl_t *
                          (unsigned)n_logs, (unsigned)pump->fill_hist.total_count,
                          (unsigned)pump->fill_hist.lockout_count,
                          (unsigned)PUMP_FILL_LOG_CAP, active_buf);
-    if (pos <= 0 || static_cast<size_t>(pos) >= cap) return 0U;
+    if (pos <= 0 || static_cast<size_t>(pos) + 4U >= cap) return 0U;
 
     size_t off = append_fill_log_entries(buf, cap, static_cast<size_t>(pos), logs, n_logs);
     if (off == 0U) return 0U;
@@ -972,6 +972,7 @@ void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, uint64_t uptime_ms,
         ctx->state = MQTT_ST_IDLE;
         ctx->broker_idx = 0U;
         ctx->backoff_ms = MQTT_RECONNECT_MIN_MS;
+        ctx->last_pub_fail_ms = 0UL;
         ctx->sub_watlvl_ok = false;
         ctx->sub_cmd_ok = false;
         ctx->sub_mon_mac_ok = false;

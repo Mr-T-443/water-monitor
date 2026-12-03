@@ -603,13 +603,61 @@ static void test_daily_fill_history_and_midnight_reset(void) {
     fn = mqtt_format_fill_history_jsonl(fbuf, sizeof(fbuf), &pc, true, ep_next_day + 40000UL, 500000UL);
     assert(fn > 1000U && fn < MQTT_FILL_PAYLOAD_MAX && fbuf[fn - 1U] == '\n');
 
-    // Async Wi-Fi ping & WLVD diagnostic packet tests
+    // A2-04: Starting and aborting a 0->5 fill sets fill_hist.dirty so active banner pushes live
+    nv_store_test_reset();
+    nv_store_init(&nv);
+    pump_ctrl_init(&pc, &nv, OP_MODE_MANUAL, 1000UL);
+    assert(pump_ctrl_on_mqtt(&pc, 2000UL, ep7, 0U, 200UL, ep7));
+    assert(!pump_ctrl_consume_fill_hist_dirty(&pc));
+    assert(pump_ctrl_request_start(&pc, &nv, true, 2100UL, ep7 + 1UL));
+    assert(pc.fill_hist.track_active && pump_ctrl_consume_fill_hist_dirty(&pc));
+    assert(pump_ctrl_request_stop(&pc, &nv, 3000UL, ep7 + 2UL));
+    assert(!pc.fill_hist.track_active && pump_ctrl_consume_fill_hist_dirty(&pc));
+
+    // Report7 checklist: NTP-unsynced lockout clears EPOCH_SYNC and emits st:0, en:0, flt
+    nv_store_test_reset();
+    nv_store_init(&nv);
+    pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
+    assert(pump_ctrl_on_mqtt(&pc, 2000UL, 0UL, 0U, 201UL, 0UL));
+    pump_ctrl_poll(&pc, &nv, 2000UL, true, false, 0UL);
+    assert(pump_ctrl_on_mqtt(&pc, 2000UL + PUMP_FILL_CHECK_MS - 1000UL, 0UL, 0U, 202UL, 0UL));
+    pump_ctrl_poll(&pc, &nv, 2000UL + PUMP_FILL_CHECK_MS, true, false, 0UL);
+    assert(pc.fill_hist.lockout_count == 1U && pc.fill_hist.count == 1U);
+    assert((pc.fill_hist.entries[0].flags & PUMP_FILL_FLAG_EPOCH_SYNC) == 0U);
+    fn = mqtt_format_fill_history_jsonl(fbuf, sizeof(fbuf), &pc, false, 0UL, 2000UL + PUMP_FILL_CHECK_MS);
+    assert(fn > 50U && strstr(fbuf, "\"st\":0,\"en\":0,\"dur\":300") != nullptr &&
+           strstr(fbuf, "\"flt\":\"no_fill_5m\"") != nullptr);
+
+    // A2-02: Tight buffer boundary (n_logs == 0) must return 0 cleanly without 4 B overrun under ASan
+    nv_store_test_reset();
+    nv_store_init(&nv);
+    pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
+    for (size_t cap = 64U; cap <= 80U; cap++) {
+        char tiny[84];
+        memset(tiny, 'Z', sizeof(tiny));
+        size_t wn = mqtt_format_fill_history_jsonl(tiny, cap, &pc, true, ep7, 5000UL);
+        if (wn > 0U) {
+            assert(wn < cap && tiny[wn] == '\0' && tiny[cap] == 'Z');
+        }
+    }
+
+    // Async Wi-Fi ping & WLVD diagnostic packet tests + A2-01 hello_acked clear on 3x misses
     assert(wifi_us_to_0p1ms(1350UL) == 14U && espnow_us_to_0p1ms(2860UL) == 29U);
     espnow_diag_pkt_t dp{}, dp_out{};
     espnow_pack_diag(&dp, ESPNOW_DIAG_PONG, ESPNOW_ROLE_PUMP_ID, 99UL, 29U);
     assert(espnow_unpack_diag(reinterpret_cast<const uint8_t *>(&dp), sizeof(dp), &dp_out));
     assert(dp_out.kind == ESPNOW_DIAG_PONG && dp_out.token == 99UL &&
            dp_out.peer_rtt_0p1ms == 29U);
+
+    espnow_rx_t rx_miss{};
+    rx_miss.hello_acked = true;
+    rx_miss.rtt_valid = true;
+    rx_miss.rtt_0p1ms = 24U;
+    espnow_rx_record_ping_miss(&rx_miss);
+    espnow_rx_record_ping_miss(&rx_miss);
+    assert(rx_miss.hello_acked && rx_miss.rtt_valid && rx_miss.ping_miss_streak == 2U);
+    espnow_rx_record_ping_miss(&rx_miss);
+    assert(!rx_miss.hello_acked && !rx_miss.rtt_valid && rx_miss.ping_miss_streak == 3U);
 }
 
 static void test_adversarial_fuzz(void) {

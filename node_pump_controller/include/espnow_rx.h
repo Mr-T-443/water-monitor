@@ -94,6 +94,7 @@ void        espnow_pack_diag(espnow_diag_pkt_t *pkt, uint8_t kind, uint8_t node_
 bool        espnow_unpack_diag(const uint8_t *buf, size_t len, espnow_diag_pkt_t *out);
 const char *espnow_rx_state_name(const espnow_rx_t *ctx);
 bool        espnow_rx_rtt_0p1ms(const espnow_rx_t *ctx, uint16_t *rtt_out);
+void        espnow_rx_record_ping_miss(espnow_rx_t *ctx);
 bool        espnow_rx_consume(espnow_rx_t *ctx, watlvl_espnow_pkt_t *out);
 
 #ifndef UNIT_TEST_HOST
