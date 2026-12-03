@@ -132,9 +132,10 @@ static void cpu_temp_finish_window(cpu_temp_t *c, uint32_t now) {
         c->stat_epoch_ms = now;
     }
     if (win16_meta_finish(&c->win_meta, c->win_buf, &c->live_off)) {
+        if (c->stat_cnt == UINT16_MAX) c->stat_cnt = 0U;
         c->live_valid = true;
         stat16_push(&c->st_t, c->live_off, c->stat_cnt);
-        if (c->stat_cnt < UINT16_MAX) c->stat_cnt++;
+        c->stat_cnt++;
     } else {
         c->live_valid = false;
     }
@@ -164,7 +165,9 @@ static void hw_init(uint8_t *mcusr_out) {
     // Timer0: 1 ms system tick @ 16 MHz
     TCCR0A = (1 << WGM01);
     TCCR0B = (1 << CS01) | (1 << CS00);
+    TCNT0  = 0U;
     OCR0A  = 249;
+    TIFR0  = (1 << OCF0A);
     TIMSK0 = (1 << OCIE0A);
 
     adc_hal_init();
@@ -185,10 +188,11 @@ static void service_i2c_watchdog(sht40_ctx_t *sht_c, bmp280_ctx_t *bmp_c,
 static void check_reboot_trigger(uint32_t up, bool reboot_req) {
     if (!reboot_req && up < REBOOT_UPTIME_S) return;
     uint32_t t_wait = millis();
-    while (uart_is_tx_active() && (millis() - t_wait) < 400UL) {
+    while ((uart_is_tx_active() || twi_is_busy()) && (millis() - t_wait) < 400UL) {
         wdt_reset();
         led_heartbeat();
         uart_poll_tx();
+        (void)twi_check_timeout(millis());
     }
     led_prepare_clean_reboot();
     eeprom_busy_wait();
@@ -228,6 +232,11 @@ static void service_deferred_wrom(uint32_t now) {
     else          (void)ds18b20_set_water_rom(&ds, wrom_pend_rom, now);
 }
 
+static void service_supervisor_ops(uint32_t now, uint32_t up, bool reboot_req) {
+    service_deferred_wrom(now);
+    if (wrom_pend_op == 0U) check_reboot_trigger(up, reboot_req);
+}
+
 AVR_NOINLINE static void handle_uart_commands(uint32_t now, uint32_t up, uint32_t *epoch_base,
                                               bool *epoch_synced, bool *reboot_req) {
     uart_cmd_out_t cmd;
@@ -239,10 +248,6 @@ AVR_NOINLINE static void handle_uart_commands(uint32_t now, uint32_t up, uint32_
     } else if (cmd.wrom_set) {
         memcpy(wrom_pend_rom, cmd.wrom, 8U);
         wrom_pend_op = 1U;
-    }
-    service_deferred_wrom(now);
-    if (wrom_pend_op == 0U) {
-        check_reboot_trigger(up, *reboot_req);
     }
 }
 
@@ -310,6 +315,7 @@ int main(void) {
         handle_uart_commands(now, up, &epoch_base, &epoch_synced, &reboot_req);
         uart_poll_tx();
         service_i2c_watchdog(&sht, &bmp, &ina, now);
+        service_supervisor_ops(now, up, reboot_req);
 
         sht40_poll(&sht, now);
         bmp280_poll(&bmp, now);

@@ -3,15 +3,13 @@
 #ifdef __AVR__
 #include <avr/io.h>
 #include <avr/interrupt.h>
-#include <util/atomic.h>
 
 #define LED_CLEAN_REBOOT_SIG    0xA55AU
 #define LED_RUNNING_SIG         0x5AA5U
 #define TIMER1_OCR_250MS        3905U   // 16 MHz / 1024 = 15,625 Hz -> 3906 ticks = 250.0 ms
 
 static uint16_t         reboot_sig __attribute__((section(".noinit")));
-static volatile uint8_t hb_seq;
-static uint8_t          hb_last;
+static volatile uint8_t hb_alive;
 static volatile uint8_t hb_missed;
 
 static inline void builtin_led_write(bool on) {
@@ -23,10 +21,9 @@ static inline void builtin_led_write(bool on) {
 }
 
 ISR(TIMER1_COMPA_vect) {
-    uint8_t cur = hb_seq;
-    if (cur != hb_last) {
-        hb_last = cur;
-        hb_missed = 0;
+    if (hb_alive != 0U) {
+        hb_alive = 0U;
+        hb_missed = 0U;
     } else if (hb_missed < 255U) {
         hb_missed++;
     }
@@ -51,6 +48,8 @@ static void led_hw_init(uint8_t mcusr_boot, bool *wdt_crash_out) {
     *wdt_crash_out = !clean_sig && (wdrf_set || (was_running && !cold_or_ext));
 
     // Enable Timer1 clock (override PRTIM1) for independent 250 ms supervisor ISR
+    hb_alive = 1U;
+    hb_missed = 0U;
     PRR0 &= (uint8_t)~(1U << PRTIM1);
     TCCR1A = 0U;
     TCCR1B = (1U << WGM12) | (1U << CS12) | (1U << CS10);
@@ -65,7 +64,7 @@ void led_prepare_clean_reboot(void) {
 }
 
 void led_heartbeat(void) {
-    hb_seq++;
+    hb_alive = 1U;
 }
 #else
 static inline void builtin_led_write(bool on) {
