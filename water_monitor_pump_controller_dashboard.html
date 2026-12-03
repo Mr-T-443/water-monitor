@@ -2379,6 +2379,7 @@
         if (!tbody) return;
         if (!fh) {
           $("fillHistCountBadge").textContent = "0 fills";
+          $("fillHistCountBadge").className = "badge badge-cyan mono";
           $("fillHistMeta").textContent = "Day: -- • Min/Avg/Max: --";
           $("fillHistActiveBanner").classList.add("hidden");
           tbody.innerHTML = `<tr><td colspan="7" class="hint" style="text-align:center; padding:12px;">Waiting for on-demand fill history...</td></tr>`;
@@ -2389,7 +2390,9 @@
         const tot = typeof fh.tot === "number" ? fh.tot : logs.filter(e => e.tp !== "lockout").length;
         const lck = typeof fh.lck === "number" ? fh.lck : logs.filter(e => e.tp === "lockout").length;
         const lckSuffix = lck > 0 ? ` • ${lck} lockout${lck === 1 ? "" : "s"}` : "";
-        $("fillHistCountBadge").textContent = `${tot} fill${tot === 1 ? "" : "s"}${lckSuffix}`;
+        const countBadge = $("fillHistCountBadge");
+        countBadge.textContent = `${tot} fill${tot === 1 ? "" : "s"}${lckSuffix}`;
+        countBadge.className = `badge ${lck > 0 ? "badge-err" : "badge-cyan"} mono`;
 
         if (fh.active && typeof fh.active === "object") {
           const rsn = String(fh.active.rsn || "none").toUpperCase();
