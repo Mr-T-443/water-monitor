@@ -18,8 +18,13 @@ MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 
 def strip_env_value(raw_val):
     s = raw_val.strip()
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
-        return s[1:-1]
+    if len(s) >= 2 and s[0] in ('"', "'"):
+        q = s[0]
+        end = s.find(q, 1)
+        if end >= 0:
+            tail = s[end + 1:].strip()
+            if not tail or tail.startswith("#"):
+                return s[1:end]
     hash_pos = s.find(" #")
     if hash_pos >= 0:
         s = s[:hash_pos].rstrip()
@@ -58,6 +63,10 @@ def escape_c_str_for_scons(val):
     )
 
 
+def _is_valid_unicast_mac(octets):
+    return any(octets) and not all(b == 0xFF for b in octets) and not (octets[0] & 0x01)
+
+
 def parse_opt_mac(key, dotenv_vals, env_map=os.environ):
     val = resolve_setting(key, dotenv_vals, env_map)
     if not val or not val.strip():
@@ -66,7 +75,7 @@ def parse_opt_mac(key, dotenv_vals, env_map=os.environ):
     if not MAC_RE.match(s):
         raise RuntimeError(f"Invalid MAC format for '{key}': '{s}'")
     octets = [int(p, 16) for p in re.split(r"[:-]", s)]
-    if all(b == 0 for b in octets) or all(b == 0xFF for b in octets) or (octets[0] & 0x01):
+    if not _is_valid_unicast_mac(octets):
         raise RuntimeError(f"Invalid non-unicast MAC for '{key}': '{s}'")
     return "{" + ",".join(f"0x{b:02X}" for b in octets) + "}"
 
@@ -98,7 +107,7 @@ def build_cppdefines(proj_dir, dotenv_vals, env_map=os.environ):
     ota_cfg = {
         "host": resolve_setting("OTA_HOST", dotenv_vals, env_map) or f"{hostname}.local",
         "port": str(int(resolve_setting("OTA_PORT", dotenv_vals, env_map) or "8266")),
-        "pass": resolve_setting("OTA_PASS", dotenv_vals, env_map) or req("OTA_PASSWORD"),
+        "pass": env_map.get("OTA_PASS") or req("OTA_PASSWORD"),
     }
     return defines, ota_cfg
 

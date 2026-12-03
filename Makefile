@@ -144,7 +144,7 @@ $(LEO_DBG_OBJ_DIR)/%.o: $(LEO_DIR)/%.c $(LEO_DBG_FLAGS)
 	@mkdir -p $(dir $@)
 	$(AVR_CC) $(CFLAGS_LEO) $(CFLAGS_LEO_DBG) $(DEPFLAGS) -c $< -o $@
 
-ESP07_MAX_BYTES := 480000
+ESP07_MAX_BYTES := 475000
 
 define check_esp07_size
 	@sz=$$(wc -c < "$(1)"); if [ "$$sz" -gt $(ESP07_MAX_BYTES) ]; then \

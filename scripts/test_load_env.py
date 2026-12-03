@@ -10,6 +10,8 @@ import load_env  # noqa: E402
 def main():
     assert load_env.escape_c_str_for_scons('My$Pass\\"99') == 'My$$Pass\\\\\\"99'
     assert load_env.strip_env_value('"a\'b"') == "a'b"
+    assert load_env.strip_env_value('"my#pass" # inline comment') == "my#pass"
+    assert load_env.strip_env_value("'quoted_val' # note") == "quoted_val"
     assert load_env.strip_env_value("value_1 # inline comment") == "value_1"
 
     with tempfile.TemporaryDirectory() as td:
@@ -41,6 +43,13 @@ def main():
         assert d["ESPNOW_PEER_MAC"] == "{0xA4,0xCF,0x12,0x34,0x56,0x78}"
         assert ota["host"] == "node_pump_controller.local"
         assert ota["pass"] == "Ota$Pass123"
+
+        # Stale OTA_PASS in .env must NOT shadow OTA_PASSWORD, while explicit env OTA_PASS DOES
+        m_stale = dict(m, OTA_PASS="OldStalePass")
+        _, ota_stale = load_env.build_cppdefines(proj_dir, m_stale, env_map={})
+        assert ota_stale["pass"] == "Ota$Pass123"
+        _, ota_cli = load_env.build_cppdefines(proj_dir, m_stale, env_map={"OTA_PASS": "CliPass"})
+        assert ota_cli["pass"] == "CliPass"
 
         for bad_mac in ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff", "01:00:5e:00:00:fb", "bad"):
             try:
