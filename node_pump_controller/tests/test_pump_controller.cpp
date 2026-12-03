@@ -40,7 +40,7 @@ static void test_nv_store_dirty_and_crc(void) {
     assert(nv_store_commit(&nv) && nv_store_test_flash_writes() == 1UL);
     assert(nv_store_commit(&nv) && nv_store_test_flash_writes() == 1UL); // Zero redundant wear
 
-    const uint8_t mac[6] = { 0x68, 0xC6, 0x3A, 0xF2, 0x88, 0xEA };
+    const uint8_t mac[6] = { 0xA4, 0xCF, 0x12, 0x34, 0x56, 0x78 };
     assert(nv_store_set_monitor_mac(&nv, mac));
     assert(nv_store_commit(&nv) && nv_store_test_flash_writes() == 2UL);
 
