@@ -32,6 +32,7 @@
 
 static bool    mock_twi_enabled = false;
 static bool    mock_twi_err = false;
+static bool    mock_twi_busy = false;
 static uint8_t mock_bmp_addr = BMP280_ADDR_PRI;
 static bool    mock_bmp_bad_cal = false;
 static uint8_t mock_bmp_reg = 0U;
@@ -135,7 +136,7 @@ static bool mock_ina3221_read(uint8_t *buf, uint8_t len) {
 bool twi_acquire(uint8_t owner, uint8_t addr, uint8_t *buf, uint8_t len,
                  bool is_read, uint32_t now) {
     (void)owner; (void)now;
-    if (!mock_twi_enabled) return false;
+    if (!mock_twi_enabled || mock_twi_busy) return false;
     if (mock_twi_err) return true;
     if (!is_read) {
         if (addr == SHT40_ADDR && len >= 1U) mock_sht_cmd = buf[0];
@@ -149,7 +150,7 @@ bool twi_acquire(uint8_t owner, uint8_t addr, uint8_t *buf, uint8_t len,
     return true;
 }
 void twi_release(uint8_t owner) { (void)owner; }
-bool twi_is_busy(void) { return false; }
+bool twi_is_busy(void) { return mock_twi_enabled && mock_twi_busy; }
 bool twi_has_error(void) { return mock_twi_enabled && mock_twi_err; }
 
 static void test_probes_raw(void) {
@@ -1584,6 +1585,141 @@ static void test_report7_leonardo_fixes(void) {
     assert(rstep.live_valid && rstep.live_adc == 1023U);
 }
 
+static void test_lfinal_stat_cnt_rollover(void) {
+    bool sp = false;
+    sht40_ctx_t sht;
+    sht40_init(&sht, 1000UL);
+    sht.stat_cnt = UINT16_MAX;
+    sht.st_t = (stat16_t){ 7500U, 8500U, 500000000UL };
+    sht.st_rh = (stat16_t){ 4000U, 6000U, 300000000UL };
+    for (uint8_t i = 0U; i < SHT40_MIN_VALID; i++) {
+        assert(win16_pair_push(&sht.win_t, 8000U, SHT40_MAX_JUMP_T,
+                               &sht.win_rh, 5000U, SHT40_MAX_JUMP_RH, &sp));
+    }
+    sht40_finish_window(&sht, 5000UL);
+    assert(sht.live_valid);
+    assert(sht.stat_cnt == 1U);
+    assert(sht.st_t.sum == 8000UL);
+    assert(sht.st_t.min == 8000U);
+    assert(sht.st_rh.sum == 5000UL);
+
+    bmp280_ctx_t bmp;
+    bmp280_init(&bmp, 1000UL);
+    bmp.ready = true;
+    bmp.stat_cnt = UINT16_MAX;
+    bmp.st_p = (stat32_t){ 90000UL, 110000UL, 2000000000UL };
+    for (uint8_t i = 0U; i < BMP280_MIN_VALID; i++) {
+        assert(win16_win32_pair_push(&bmp.win_t, 8000U, BMP280_MAX_JUMP_T,
+                                     &bmp.win_p, 101325UL, BMP280_MAX_JUMP_P_PA, &sp));
+    }
+    bmp280_finish_window(&bmp, 5000UL);
+    assert(bmp.live_valid);
+    assert(bmp.stat_cnt == 1U);
+    assert(bmp.st_p.sum == 101325UL);
+
+    ds18b20_bus_t ds;
+    ds18b20_init(&ds, 1000UL);
+    ds.dev[0].enabled = 1U;
+    ds.dev[0].present = 1U;
+    ds.dev[0].stat_cnt = UINT16_MAX;
+    ds.dev[0].st_t = (stat16_t){ 7500U, 8500U, 500000000UL };
+    for (uint8_t i = 0U; i < DS18B20_MIN_VALID; i++) {
+        assert(win16_meta_push(&ds.dev[0].win_meta, ds.dev[0].win_buf, 8000U, MAX_JUMP_T, &sp));
+    }
+    ds18b20_finish_window(&ds, 5000UL);
+    assert(ds.dev[0].live_valid == 1U);
+    assert(ds.dev[0].stat_cnt == 1U);
+    assert(ds.dev[0].st_t.sum == 8000UL);
+
+    ultrasonic_ctx_t us;
+    ultrasonic_init(&us, 1000UL);
+    us.stat_cnt = UINT16_MAX;
+    us.st_mm = (stat16_t){ 1000U, 2000U, 90000000UL };
+    for (uint8_t i = 0U; i < USONIC_MIN_VALID; i++) {
+        assert(win16_push(&us.win_mm, 1200U, USONIC_MAX_JUMP_MM, &sp));
+    }
+    ultrasonic_finish_window(&us, 5000UL);
+    assert(us.live_valid);
+    assert(us.stat_cnt == 1U);
+    assert(us.st_mm.sum == 1200UL);
+}
+
+static void test_lfinal_rain_and_uart(void) {
+    // LFINAL-04: rain_poll() stays phase-anchored at 500 ms across 75 ms ADC contention
+    rain_ctx_t r_cad;
+    rain_init(&r_cad, 1000UL);
+    for (uint16_t ms = 0U; ms < 4000U; ms++) {
+        bool ext_busy = (ms % RAIN_SAMPLE_MS) < 75U;
+        rain_poll(&r_cad, 1000UL + ms, ext_busy);
+    }
+    assert(r_cad.t_samp == 4500UL);
+    rain_poll(&r_cad, 7000UL, false); // > 2*RAIN_SAMPLE_MS gap catches up cleanly to now
+    assert(r_cad.t_samp == 7000UL);
+
+    // LFINAL-06: post-RX stale latches across 49.7-day wrap until next valid RX
+    uart_init();
+    uint32_t eb = 0UL;
+    bool es = false;
+    uart_cmd_out_t cmd;
+    const char ok_ep[] = "{\"ep\":1796200000}\n";
+    uart_test_feed_rx(ok_ep, strlen(ok_ep));
+    uart_poll_commands(1000UL, 10UL, &eb, &es, &cmd);
+    assert(!uart_has_link_fault(1000UL + UART_RX_STALE_MS));
+    assert(uart_has_link_fault(1000UL + UART_RX_STALE_MS + 1UL));
+    assert(uart_has_link_fault(1005UL));
+    uart_test_feed_rx(ok_ep, strlen(ok_ep));
+    uart_poll_commands(1010UL, 20UL, &eb, &es, &cmd);
+    assert(!uart_has_link_fault(1020UL));
+}
+
+static void test_lfinal_sht40_heat_wait_busy(void) {
+    // LFINAL-05: SHT_HEAT_WAIT timeout due to busy TWI must enter 20 s SHT_COOL, never SHT_IDLE
+    mock_twi_enabled = true;
+    mock_twi_err = false;
+    mock_twi_busy = false;
+    mock_sht_cmd = SHT40_CMD_MEAS;
+    mock_sht_wet = true;
+    sht40_ctx_t sht;
+    uint32_t now = 1000UL;
+    sht40_init(&sht, now);
+    for (uint16_t s = 0U; s < 400U && !sht.has_heated; s++) {
+        sht40_poll(&sht, now);
+        now += 20UL;
+    }
+    sht40_poll(&sht, now);
+    assert(sht.has_heated);
+    assert(sht.state == 7U); // SHT_HEAT_WAIT
+
+    mock_twi_busy = true;
+    sht40_poll(&sht, sht.t_heat + 1219UL);
+    assert(sht.state == 7U);
+    now = sht.t_heat + 1220UL;
+    sht40_poll(&sht, now);
+    assert(sht.state == 9U); // SHT_COOL enforced even without I2C slot
+    assert(sht.fault);
+    assert(sht.need_reinit);
+
+    mock_twi_busy = false;
+    mock_sht_cmd = 0xAAU;
+    for (uint32_t dt = 0UL; dt < 19900UL; dt += 100UL) {
+        sht40_poll(&sht, now + dt);
+    }
+    assert(mock_sht_cmd == 0xAAU);
+    assert(sht.state == 9U);
+    sht40_poll(&sht, now + 20100UL);
+    sht40_poll(&sht, now + 20120UL);
+    assert(mock_sht_cmd == SHT40_CMD_RST);
+
+    mock_twi_enabled = false;
+    mock_sht_wet = false;
+}
+
+static void test_report8_lfinal_fixes(void) {
+    test_lfinal_stat_cnt_rollover();
+    test_lfinal_rain_and_uart();
+    test_lfinal_sht40_heat_wait_busy();
+}
+
 int main(void) {
     test_probes_raw();
     test_rain_sensor();
@@ -1600,6 +1736,7 @@ int main(void) {
     test_report1_regressions_and_rollover();
     test_phase3_audit_regressions();
     test_report7_leonardo_fixes();
+    test_report8_lfinal_fixes();
     printf("ALL FIRMWARE UNIT & ADVERSARIAL TESTS PASSED\n");
     return 0;
 }
