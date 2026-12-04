@@ -292,7 +292,7 @@ static void test_status_led_and_fuzz(void) {
     uint32_t seed = 0x9E3779B9UL;
     uint8_t fuzz_buf[64];
     for (uint32_t i = 0; i < 50000UL; i++) {
-        seed = seed * 1664525UL + 1013904223UL;
+        seed = seed * 1664525U + 1013904223U;
         char c = (char)(seed >> 24);
         if ((seed & 0xFFU) == 0U) c = '\n';
         (void)leo_uart_feed_byte(&ctx, c, i);
@@ -761,6 +761,42 @@ static void test_phase1_and_phase3_audit_regressions(void) {
                                          ip, -100, UINT32_MAX, ESP_DRAM_TOTAL_BYTES, 1U, &wm, &tx, 4096U);
     assert(tn > 0U && tn < MQTT_ESP_PAYLOAD_MAX &&
            strstr(tel_buf, "\"rbt\":0") != nullptr && strstr(tel_buf, "\"adc\":1023") != nullptr);
+
+    // Phase 1 deep audit regressions:
+    // 1. RTT uint32_t overflow saturation (UINT32_MAX - 10 must saturate to 60000, not wrap to 0)
+    assert(wifi_us_to_0p1ms(UINT32_MAX) == 60000U);
+    assert(wifi_us_to_0p1ms(UINT32_MAX - 10U) == 60000U);
+    assert(espnow_us_to_0p1ms(UINT32_MAX) == 60000U);
+    assert(espnow_us_to_0p1ms(UINT32_MAX - 10U) == 60000U);
+
+    // 2. Truncated JSON commands without closing brace must be rejected
+    assert(!mqtt_payload_has_reboot_cmd(reinterpret_cast<const uint8_t *>("{\"cmd\":\"re" "boot\","), 16U));
+    assert(!mqtt_parse_cfg_cmd(reinterpret_cast<const uint8_t *>("{\"cmd\":\"cfg\",\"k25\":0,"), 22U, &patch));
+    assert(!mqtt_parse_tds_cal_cmd(reinterpret_cast<const uint8_t *>("{\"cmd\":\"tds_cal\",\"ppm\":500,"), 28U, &p_cal, nullptr, nullptr));
+
+    // 3. UART non-printable control & high-bit noise bytes rejected
+    leo_uart_state_init(&leo);
+    const char noisy[] = "{\"ep\":1234567890,\x07\"up\":1}\n";
+    feed_str(&leo, noisy, 100UL);
+    assert(leo.frames_ok == 0U && leo.frames_bad == 1U);
+
+    // 4. Inverted wet_on >= wet_off rejected cleanly; tds_mgr guards *len_io >= buf_cap
+    watlvl_sample_t inv_ws{};
+    const char *f_ok = "{\"ep\":9,\"probes\":{\"adc\":[500,500,500,500,500]}}\n";
+    assert(leo_uart_extract_watlvl(&leo, f_ok, static_cast<uint16_t>(strlen(f_ok)), &inv_ws, 900U, 800U) && !inv_ws.has_wlvl);
+    uint16_t tight_len = 24U;
+    char tight_buf[24];
+    memset(tight_buf, 'A', sizeof(tight_buf));
+    tds_mgr_process_frame(&mgr, 3000UL, tight_buf, &tight_len, static_cast<uint16_t>(sizeof(tight_buf)));
+    assert(tight_len == 24U);
+
+    // 5. Extract probe r1 with whitespace after colon
+    const char *ws_r = "{\"ep\":12,\"ds18b20\":{\"water\":{\"t\":[25.00,25.00,25.00,25.00]}},"
+                       "\"probes\":{\"adc\":[112,76,111,112,77],\"r\": [137,87,95,115,92],\"tds\":null}}\n";
+    flen = static_cast<uint16_t>(strlen(ws_r));
+    memcpy(line, ws_r, flen + 1U);
+    tds_mgr_process_frame(&mgr, 4000UL, line, &flen, static_cast<uint16_t>(sizeof(line)));
+    assert(mgr.live_valid && strstr(line, "\"tds\":[") != nullptr);
 }
 
 int main(void) {

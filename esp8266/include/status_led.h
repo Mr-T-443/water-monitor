@@ -5,7 +5,7 @@
 
 typedef struct {
     uint32_t last_toggle_ms;
-    uint32_t pulse_until_ms;
+    uint32_t pulse_start_ms;
     bool     led_on;
     bool     pulse_active;
 } status_led_t;

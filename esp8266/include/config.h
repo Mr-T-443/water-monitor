@@ -44,6 +44,7 @@
 #define WIFI_RECONNECT_MAX_MS   30000UL     // Capped reconnect backoff (30 s)
 #define WIFI_PING_INTERVAL_MS   12000UL     // Async ICMP ping cadence to Wi-Fi gateway
 #define WIFI_PING_TIMEOUT_MS    2000UL      // Async ICMP reply timeout
+#define WIFI_PING_ZOMBIE_MISSES 10U         // Consecutive GW ping misses (after prior RX) -> Wi-Fi recovery
 #define WIFI_PING_ICMP_ID       0x574DU     // "WM" ICMP Echo ID for node_water_monitor
 
 /* ============================================================================
@@ -234,7 +235,7 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
  * ========================================================================== */
 #define ESP_WDT_TIMEOUT_MS      4000U       // Core arg ignored on NonOS SDK (actual SW WDT ~3.2 s, HW ~8.2 s)
 #define ESP_REBOOT_UPTIME_S     604800UL    // Mandatory auto-restart at 7 days uptime (7 * 86400 s)
-#define ESP_ADC_SAMPLE_MS       500UL       // 2 Hz Wi-Fi RF-safe A0 sampling cadence
+#define ESP_ADC_SAMPLE_MS       1000UL      // 1 Hz Wi-Fi RF-safe A0 sampling (4 samples / 4 s)
 #define ESP_SELF_REBOOT_DELAY_MS 50UL       // Non-blocking UART0 drain before ESP-07 self-reboot
 
 static inline uint32_t elapsed_ms_safe(uint32_t now_ms, uint32_t since_ms) {

@@ -8,8 +8,15 @@
 static ota_mgr_t *g_ota_ctx = nullptr;
 
 void ota_mgr_init(ota_mgr_t *ctx) {
+    if (!ctx) return;
     memset(ctx, 0, sizeof(*ctx));
     g_ota_ctx = ctx;
+}
+
+void ota_mgr_set_hooks(ota_mgr_t *ctx, ota_hook_cb_t on_start_quiesce, void *arg) {
+    if (!ctx) return;
+    ctx->on_start_quiesce = on_start_quiesce;
+    ctx->hook_arg = arg;
 }
 
 bool ota_mgr_is_busy(const ota_mgr_t *ctx) {
@@ -22,6 +29,9 @@ static void ota_on_start(void) {
     g_ota_ctx->state = OTA_ST_UPDATING;
     g_ota_ctx->progress_pct = 0U;
     g_ota_ctx->last_error = 0U;
+    if (g_ota_ctx->on_start_quiesce) {
+        g_ota_ctx->on_start_quiesce(g_ota_ctx->hook_arg);
+    }
 }
 
 static void ota_on_end(void) {
@@ -32,7 +42,8 @@ static void ota_on_end(void) {
 
 static void ota_on_progress(unsigned int done, unsigned int total) {
     if (!g_ota_ctx || total == 0U) return;
-    g_ota_ctx->progress_pct = (uint8_t)((done * 100U) / total);
+    g_ota_ctx->progress_pct = static_cast<uint8_t>((done * 100UL) / total);
+    ESP.wdtFeed();
 }
 
 static void ota_on_error(ota_error_t err) {

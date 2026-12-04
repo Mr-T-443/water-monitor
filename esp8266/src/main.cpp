@@ -81,7 +81,7 @@ static void handle_reboot_commands(uint32_t now_ms) {
     }
     if (mqtt_mgr_consume_reboot_esp_cmd(&g_mqtt_mgr)) {
         g_self_rbt_req = true;
-        g_self_rbt_tx = false;
+        g_self_rbt_tx = true;
         g_self_rbt_ms = now_ms;
     }
     if (mqtt_mgr_consume_reboot_all_cmd(&g_mqtt_mgr)) {
@@ -141,8 +141,8 @@ static void prime_esp_adc(uint32_t now_ms) {
     }
 }
 
-static void poll_esp_adc(uint32_t now_ms, bool ota_busy) {
-    if (ota_busy || elapsed_ms_safe(now_ms, g_adc.last_sample_ms) < ESP_ADC_SAMPLE_MS) return;
+static void poll_esp_adc(uint32_t now_ms, bool ota_busy, bool wifi_scan) {
+    if (ota_busy || wifi_scan || elapsed_ms_safe(now_ms, g_adc.last_sample_ms) < ESP_ADC_SAMPLE_MS) return;
     g_adc.last_sample_ms = now_ms;
     (void)esp_adc_filter_push(&g_adc, static_cast<uint16_t>(analogRead(A0)));
 }
@@ -161,6 +161,13 @@ static bool should_self_reboot(uint32_t now_ms, bool ota_busy, bool uart_tx_busy
 static bool should_auto_reboot(uint64_t uptime_ms, bool ota_busy, bool uart_tx_busy) {
     if (ota_busy || uart_tx_busy) return false;
     return (uptime_ms / 1000ULL) >= (uint64_t)ESP_REBOOT_UPTIME_S;
+}
+
+static void on_ota_start_quiesce(void *arg) {
+    (void)arg;
+    ESP.wdtFeed();
+    mqtt_mgr_shutdown(&g_mqtt_mgr);
+    Serial.flush();
 }
 
 static void perform_safe_restart(void) {
@@ -187,6 +194,7 @@ void setup(void) {
     espnow_tx_init(&g_espnow,
                    g_tds.cfg.has_pump_mac ? g_tds.cfg.pump_mac : nullptr);
     ota_mgr_init(&g_ota);
+    ota_mgr_set_hooks(&g_ota, on_ota_start_quiesce, nullptr);
     mqtt_mgr_init(&g_mqtt_mgr);
 
     ESP.wdtEnable(ESP_WDT_TIMEOUT_MS);
@@ -207,7 +215,7 @@ void loop(void) {
     ota_mgr_poll(&g_ota, wifi_ok);
     bool ota_busy = ota_mgr_is_busy(&g_ota);
     espnow_tx_poll(&g_espnow, now_ms, ota_busy, wifi_scan);
-    poll_esp_adc(now_ms, ota_busy);
+    poll_esp_adc(now_ms, ota_busy, wifi_scan);
 
     if (!g_ep_poll_primed || elapsed_ms_safe(now_ms, g_last_ep_ms) >= 500UL) {
         g_ep_poll_primed = true;

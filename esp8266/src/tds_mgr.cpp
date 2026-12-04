@@ -218,6 +218,8 @@ static bool load_nv_cfg(esp_runtime_cfg_t *out) {
     bool ok_b = slot_rec_valid(1U, &rec_b, &cfg_b);
     if (!ok_a && !ok_b) {
         g_nv_has_committed = false;
+        g_nv_active_slot = 0U;
+        g_nv_seq = 0UL;
         return false;
     }
     bool pick_b = ok_b && (!ok_a || (int32_t)(rec_b.seq - rec_a.seq) > 0);
@@ -288,10 +290,12 @@ void tds_mgr_reset_defaults(tds_mgr_t *ctx) {
  * 2. 64-BIT SAFE FIXED-POINT TEMPERATURE-COMPENSATED TDS MATH
  * ========================================================================== */
 static uint32_t temp_factor_5000(int16_t temp_c100, uint16_t alpha_pct10) {
-    int32_t f = 5000L + ((int32_t)alpha_pct10 * ((int32_t)temp_c100 - 2500L)) / 20L;
-    if (f < 1000L) return 1000UL;
-    if (f > 15000L) return 15000UL;
-    return (uint32_t)f;
+    int32_t prod = static_cast<int32_t>(alpha_pct10) * (static_cast<int32_t>(temp_c100) - 2500);
+    int32_t delta = (prod >= 0) ? ((prod + 10) / 20) : ((prod - 10) / 20);
+    int32_t f = 5000 + delta;
+    if (f < 1000) return 1000U;
+    if (f > 15000) return 15000U;
+    return static_cast<uint32_t>(f);
 }
 
 static uint16_t effective_r_ohm(uint16_t r1_ohm, uint16_t r_lead_ohm) {
@@ -384,9 +388,11 @@ static bool has_array_delim(const char *p, const char *end) {
 }
 
 static bool extract_probe_r1(const char *prb_start, const char *prb_end, uint16_t *r1_out) {
-    const char *rk = leo_find_subseq(prb_start, (size_t)(prb_end - prb_start), "\"r\":[", 5U);
+    const char *rk = leo_find_subseq(prb_start, (size_t)(prb_end - prb_start), "\"r\":", 4U);
     if (!rk) return false;
-    const char *p = skip_ws(rk + 5U, prb_end);
+    const char *p = skip_ws(rk + 4U, prb_end);
+    if (p >= prb_end || *p != '[') return false;
+    p = skip_ws(p + 1, prb_end);
     uint16_t val = 0U;
     if (!leo_parse_u16_bounded(&p, prb_end, 65535U, &val)) return false;
     if (!has_array_delim(p, prb_end)) return false;
@@ -400,7 +406,7 @@ static bool parse_temp_frac(const char **pp, const char *end, uint8_t *frac_out)
     if (p < end && *p == '.') {
         p++;
         if (p >= end || !is_digit_ch(*p)) return false;
-        frac = (uint8_t)((*p++ - '0') * 10U);
+        frac = static_cast<uint8_t>(static_cast<uint8_t>(*p++ - '0') * 10U);
         if (p < end && is_digit_ch(*p)) frac += (uint8_t)(*p++ - '0');
         while (p < end && is_digit_ch(*p)) p++;
     }
@@ -417,7 +423,7 @@ static bool parse_signed_temp_c100(const char *p, const char *end, int16_t *out)
     if (!leo_parse_u16_bounded(&p, end, 125U, &whole)) return false;
     if (!parse_temp_frac(&p, end, &frac)) return false;
     if (!has_array_delim(p, end)) return false;
-    int32_t mag = (int32_t)whole * 100L + (int32_t)frac;
+    int32_t mag = static_cast<int32_t>(whole) * 100 + static_cast<int32_t>(frac);
     *out = (int16_t)(neg ? -mag : mag);
     return true;
 }
@@ -497,7 +503,7 @@ static bool extract_frame_inputs(tds_mgr_t *ctx, const char *jsonl, const char *
 
 void tds_mgr_process_frame(tds_mgr_t *ctx, uint32_t now_ms, char *jsonl_buf,
                            uint16_t *len_io, uint16_t buf_cap) {
-    if (!ctx || !jsonl_buf || !len_io || *len_io < 20U) return;
+    if (!ctx || !jsonl_buf || !len_io || *len_io < 20U || *len_io >= buf_cap) return;
 
     const char *end = jsonl_buf + *len_io;
     const char *prb_s = nullptr, *prb_e = nullptr;

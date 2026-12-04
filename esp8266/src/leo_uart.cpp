@@ -113,8 +113,8 @@ bool leo_parse_u16_bounded(const char **p, const char *end,
     uint32_t val = 0UL;
     uint8_t digits = 0U;
     while (cur < end && *cur >= '0' && *cur <= '9') {
-        val = val * 10UL + (uint8_t)(*cur++ - '0');
-        if (++digits > 5U || val > (uint32_t)max_val) return false;
+        val = val * 10U + static_cast<uint32_t>(*cur++ - '0');
+        if (++digits > 5U || val > static_cast<uint32_t>(max_val)) return false;
     }
     *p = cur;
     *out = (uint16_t)val;
@@ -200,6 +200,7 @@ static bool compute_schmitt_level(leo_uart_t *ctx,
                                   const int16_t adc[PROBE_LEVEL_COUNT],
                                   uint16_t wet_on_adc, uint16_t wet_off_adc,
                                   uint8_t *lvl_out) {
+    if (wet_on_adc == 0U || wet_on_adc >= wet_off_adc || wet_off_adc > 1023U) return false;
     bool all_valid = true;
     for (uint8_t i = 0U; i < PROBE_LEVEL_COUNT; i++) {
         if (adc[i] < 0) {
@@ -347,7 +348,8 @@ bool leo_uart_feed_byte(leo_uart_t *ctx, char c, uint32_t now_ms) {
     (void)now_ms;
     if (c == '\r') return false;
     if (c == '\n') return commit_rx_line(ctx);
-    if (c == '\0') {
+    uint8_t uc = static_cast<uint8_t>(c);
+    if ((uc < 0x20U && uc != 0x09U) || uc > 0x7EU) {
         ctx->rx_overflow = true;
         return false;
     }
@@ -432,11 +434,13 @@ void leo_uart_poll(leo_uart_t *ctx, uint32_t now_ms, bool epoch_valid,
         }
     }
 
-    char tx_buf[32];
-    size_t tx_len = leo_uart_next_tx(ctx, now_ms, epoch_valid, epoch_s, ota_busy,
-                                     tx_buf, sizeof(tx_buf));
-    if (tx_len > 0U) {
-        Serial.write((const uint8_t *)tx_buf, tx_len);
+    if (Serial.availableForWrite() >= 32) {
+        char tx_buf[32];
+        size_t tx_len = leo_uart_next_tx(ctx, now_ms, epoch_valid, epoch_s, ota_busy,
+                                         tx_buf, sizeof(tx_buf));
+        if (tx_len > 0U) {
+            Serial.write(reinterpret_cast<const uint8_t *>(tx_buf), tx_len);
+        }
     }
 }
 #endif

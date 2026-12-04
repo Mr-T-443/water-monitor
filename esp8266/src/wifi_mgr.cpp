@@ -24,8 +24,8 @@ uint32_t wifi_next_backoff_ms(uint32_t current_ms) {
 }
 
 uint16_t wifi_us_to_0p1ms(uint32_t rtt_us) {
-    uint32_t tenths = (rtt_us + 50UL) / 100UL;
-    return (tenths > 60000UL) ? 60000U : static_cast<uint16_t>(tenths);
+    if (rtt_us >= 6000000U) return 60000U;
+    return static_cast<uint16_t>((rtt_us + 50U) / 100U);
 }
 
 bool wifi_mgr_gw_rtt_0p1ms(const wifi_mgr_t *ctx, uint16_t *rtt_out) {
@@ -157,26 +157,31 @@ static void ping_send_gateway(wifi_mgr_t *ctx, uint32_t now_ms) {
     ctx->ping_tx_ms = now_ms;
     ctx->ping_tx_us = micros();
     ctx->last_ping_ms = now_ms;
+    __asm__ __volatile__("" ::: "memory");
     ctx->ping_inflight = true;
     ctx->gw_ping_tx++;
     if (raw_sendto(g_ping_pcb, p, &dst) != ERR_OK) {
         ctx->ping_inflight = false;
-        if (++ctx->ping_miss_streak >= 3U) ctx->gw_ping_ok = false;
+        if (ctx->ping_miss_streak < 255U) ctx->ping_miss_streak++;
+        if (ctx->ping_miss_streak >= 3U) ctx->gw_ping_ok = false;
     }
     pbuf_free(p);
 }
 
-static void wifi_poll_ping(wifi_mgr_t *ctx, uint32_t now_ms, bool ota_busy) {
+static bool wifi_poll_ping(wifi_mgr_t *ctx, uint32_t now_ms, bool ota_busy) {
     if (ctx->ping_inflight) {
         if (elapsed_ms_safe(now_ms, ctx->ping_tx_ms) >= WIFI_PING_TIMEOUT_MS) {
             ctx->ping_inflight = false;
-            if (++ctx->ping_miss_streak >= 3U) ctx->gw_ping_ok = false;
+            if (ctx->ping_miss_streak < 255U) ctx->ping_miss_streak++;
+            if (ctx->ping_miss_streak >= 3U) ctx->gw_ping_ok = false;
         }
-        return;
+        return !ota_busy && ctx->gw_ping_rx > 0UL &&
+               ctx->ping_miss_streak >= WIFI_PING_ZOMBIE_MISSES;
     }
     if (!ota_busy && elapsed_ms_safe(now_ms, ctx->last_ping_ms) >= WIFI_PING_INTERVAL_MS) {
         ping_send_gateway(ctx, now_ms);
     }
+    return false;
 }
 
 static void wifi_begin_attempt(wifi_mgr_t *ctx, uint32_t now_ms) {
@@ -256,7 +261,9 @@ static void wifi_poll_connected(wifi_mgr_t *ctx, uint32_t now_ms, bool ota_busy)
         wifi_try_start_mdns(ctx, now_ms);
     }
     wifi_poll_ntp(ctx, now_ms);
-    wifi_poll_ping(ctx, now_ms, ota_busy);
+    if (wifi_poll_ping(ctx, now_ms, ota_busy)) {
+        wifi_on_disconnected(ctx, now_ms, true);
+    }
 }
 
 void wifi_mgr_poll(wifi_mgr_t *ctx, uint32_t now_ms, bool ota_busy) {
