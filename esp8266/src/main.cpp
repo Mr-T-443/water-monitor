@@ -214,7 +214,6 @@ void loop(void) {
 
     ota_mgr_poll(&g_ota, wifi_ok);
     bool ota_busy = ota_mgr_is_busy(&g_ota);
-    espnow_tx_poll(&g_espnow, now_ms, ota_busy, wifi_scan);
     poll_esp_adc(now_ms, ota_busy, wifi_scan);
 
     if (!g_ep_poll_primed || elapsed_ms_safe(now_ms, g_last_ep_ms) >= 500UL) {
@@ -230,6 +229,7 @@ void loop(void) {
     }
     leo_uart_poll(&g_uart, now_ms, g_cached_ep_ok, g_cached_ep_s, ota_busy,
                   on_leo_rx_frame, nullptr);
+    espnow_tx_poll(&g_espnow, millis(), ota_busy, wifi_scan);
 
     mqtt_mgr_poll(&g_mqtt_mgr, now_ms, g_uptime_ms, wifi_ok, ota_busy,
                   &g_wifi, &g_espnow, g_adc.filtered, &g_uart);

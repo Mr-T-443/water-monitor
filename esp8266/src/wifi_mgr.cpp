@@ -175,13 +175,11 @@ static bool wifi_poll_ping(wifi_mgr_t *ctx, uint32_t now_ms, bool ota_busy) {
             if (ctx->ping_miss_streak < 255U) ctx->ping_miss_streak++;
             if (ctx->ping_miss_streak >= 3U) ctx->gw_ping_ok = false;
         }
-        return !ota_busy && ctx->gw_ping_rx > 0UL &&
-               ctx->ping_miss_streak >= WIFI_PING_ZOMBIE_MISSES;
-    }
-    if (!ota_busy && elapsed_ms_safe(now_ms, ctx->last_ping_ms) >= WIFI_PING_INTERVAL_MS) {
+    } else if (!ota_busy && elapsed_ms_safe(now_ms, ctx->last_ping_ms) >= WIFI_PING_INTERVAL_MS) {
         ping_send_gateway(ctx, now_ms);
     }
-    return false;
+    return !ota_busy && ctx->gw_ping_rx > 0UL &&
+           ctx->ping_miss_streak >= WIFI_PING_ZOMBIE_MISSES;
 }
 
 static void wifi_begin_attempt(wifi_mgr_t *ctx, uint32_t now_ms) {
@@ -212,7 +210,7 @@ static void wifi_on_connected(wifi_mgr_t *ctx, uint32_t now_ms) {
 
 static void wifi_on_disconnected(wifi_mgr_t *ctx, uint32_t now_ms, bool advance_backoff) {
     WiFi.persistent(false);
-    WiFi.disconnect(false);
+    WiFi.disconnect(false, false);
     ping_close_pcb(ctx);
     if (ctx->mdns_active) {
         MDNS.end();

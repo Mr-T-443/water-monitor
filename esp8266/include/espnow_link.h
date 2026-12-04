@@ -73,7 +73,7 @@ typedef struct {
     uint32_t          ping_tx_ms;
     uint32_t          ping_tx_us;
     uint32_t          ping_seq;
-    uint8_t           ping_miss_streak;
+    volatile uint8_t  ping_miss_streak;
     volatile bool     ping_inflight;
     volatile bool     rtt_valid;
     volatile uint16_t rtt_0p1ms;

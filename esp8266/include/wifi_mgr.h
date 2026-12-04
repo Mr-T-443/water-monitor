@@ -13,10 +13,10 @@ typedef struct {
     wifi_state_t      state;
     uint32_t          state_since_ms;
     uint32_t          backoff_ms;
-    uint32_t          last_ntp_sync_ms;
+    volatile uint32_t last_ntp_sync_ms;
     uint32_t          last_ntp_try_ms;
     uint32_t          last_mdns_try_ms;
-    bool              ntp_synced;
+    volatile bool     ntp_synced;
     bool              mdns_active;
 
     // Async non-blocking ICMP gateway ping diagnostics (0.1 ms units)
@@ -24,7 +24,7 @@ typedef struct {
     uint32_t          ping_tx_ms;
     uint32_t          ping_tx_us;
     uint16_t          ping_seq;
-    uint8_t           ping_miss_streak;
+    volatile uint8_t  ping_miss_streak;
     volatile bool     ping_inflight;
     volatile bool     gw_ping_ok;
     volatile uint16_t gw_rtt_0p1ms;

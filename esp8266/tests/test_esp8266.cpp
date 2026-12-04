@@ -773,6 +773,8 @@ static void test_phase1_and_phase3_audit_regressions(void) {
     assert(!mqtt_payload_has_reboot_cmd(reinterpret_cast<const uint8_t *>("{\"cmd\":\"re" "boot\","), 16U));
     assert(!mqtt_parse_cfg_cmd(reinterpret_cast<const uint8_t *>("{\"cmd\":\"cfg\",\"k25\":0,"), 22U, &patch));
     assert(!mqtt_parse_tds_cal_cmd(reinterpret_cast<const uint8_t *>("{\"cmd\":\"tds_cal\",\"ppm\":500,"), 28U, &p_cal, nullptr, nullptr));
+    const uint8_t nul_cmd[] = "{\"cmd\":\"re" "boot\",\0}";
+    assert(!mqtt_payload_has_reboot_cmd(nul_cmd, sizeof(nul_cmd) - 1U));
 
     // 3. UART non-printable control & high-bit noise bytes rejected
     leo_uart_state_init(&leo);

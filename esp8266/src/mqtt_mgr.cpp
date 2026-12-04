@@ -129,6 +129,7 @@ static bool has_json_delim(const char *p) {
 }
 
 static bool json_object_closed(const char *buf, size_t len) {
+    if (memchr(buf, '\0', len) != nullptr) return false;
     const char *p = skip_json_ws(buf);
     if (*p != '{') return false;
     size_t end = len;
@@ -725,11 +726,21 @@ static FastMqttClient     g_mqtt;
 static mqtt_mgr_t        *g_mqtt_ctx = nullptr;
 static bool               g_mqtt_configured = false;
 
+static void mqtt_force_close_now(void) {
+    if (!g_mqtt_configured) return;
+    for (uint8_t i = 0U; i < 4U && !g_mqtt.disconnected(); i++) {
+        g_mqtt.disconnect(true);
+        g_mqtt.loop();
+    }
+}
+
 static void mqtt_handle_failover(mqtt_mgr_t *ctx, uint32_t now_ms) {
     uint8_t next_idx = mqtt_next_broker_idx(ctx->broker_idx);
     ctx->broker_idx = next_idx;
     ctx->connect_failures++;
     ctx->state_since_ms = now_ms;
+    ctx->sub_cmd_ok = false;
+    ctx->sub_mac_ok = false;
 
     if (next_idx == 0U) {
         ctx->state = MQTT_ST_BACKOFF;
@@ -845,13 +856,14 @@ static void on_dns_resolved(const char *name, const ip_addr_t *ipaddr, void *arg
     mqtt_mgr_t *ctx = static_cast<mqtt_mgr_t *>(arg);
     if (!ctx || ctx->state != MQTT_ST_RESOLVING || !name) return;
     if (strcmp(name, mqtt_broker_host(ctx->broker_idx)) != 0) return;
-    ctx->dns_done = true;
     if (ipaddr && !ip_addr_isany(ipaddr) && IP_IS_V4(ipaddr)) {
         ctx->resolved_ipv4 = ip4_addr_get_u32(ip_2_ip4(ipaddr));
         ctx->dns_ok = true;
     } else {
         ctx->dns_ok = false;
     }
+    __asm__ __volatile__("" ::: "memory");
+    ctx->dns_done = true;
 }
 
 static void mqtt_configure_once(mqtt_mgr_t *ctx) {
@@ -1120,7 +1132,7 @@ void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, uint64_t uptime_ms,
         ctx->last_pub_fail_ms = 0UL;
         ctx->sub_cmd_ok = false;
         ctx->sub_mac_ok = false;
-        if (!g_mqtt.disconnected()) g_mqtt.disconnect(true);
+        mqtt_force_close_now();
         return;
     }
 
@@ -1131,8 +1143,8 @@ void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, uint64_t uptime_ms,
 void mqtt_mgr_shutdown(mqtt_mgr_t *ctx) {
     if (!ctx || !g_mqtt_configured) return;
     ctx->state = MQTT_ST_IDLE;
-    if (!g_mqtt.disconnected()) {
-        g_mqtt.disconnect(true);
-    }
+    ctx->sub_cmd_ok = false;
+    ctx->sub_mac_ok = false;
+    mqtt_force_close_now();
 }
 #endif

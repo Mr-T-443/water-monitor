@@ -402,6 +402,7 @@ static void step_diag_ping(espnow_tx_t *ctx, uint32_t now_ms) {
         if (++ctx->ping_seq == 0UL) ctx->ping_seq = 1UL;
         ctx->ping_tx_ms = now_ms;
         ctx->ping_tx_us = micros();
+        __asm__ __volatile__("" ::: "memory");
         ctx->ping_inflight = true;
         if (!send_diag_pkt(ctx, ESPNOW_DIAG_PING, ctx->ping_seq, now_ms)) {
             espnow_tx_record_ping_miss(ctx);
@@ -413,9 +414,10 @@ static bool try_send_queued_watlvl(espnow_tx_t *ctx, uint32_t now_ms) {
     if (!ctx->watlvl_pending || !tx_pace_ready(ctx, now_ms)) return false;
     watlvl_espnow_pkt_t pkt = ctx->watlvl_pkt;
     ctx->watlvl_pending = false;
+    ctx->last_tx_ms = now_ms;
     if (esp_now_send(ctx->peer_mac, reinterpret_cast<uint8_t *>(&pkt),
-                     static_cast<int>(sizeof(pkt))) == 0) {
-        ctx->last_tx_ms = now_ms;
+                     static_cast<int>(sizeof(pkt))) != 0) {
+        ctx->tx_fail++;
     }
     return true;
 }
