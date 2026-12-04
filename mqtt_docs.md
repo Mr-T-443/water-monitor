@@ -120,7 +120,7 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 | `gw_ms` | `float \| null` | ms (0.1 ms precision) | Non-blocking lwIP raw ICMP Echo RTT to AP gateway (`null` if timed out) |
 | `up` | `uint32` | seconds | ESP-07 uptime (auto-restarts at `604800 s` = 7 days) |
 | `rbt` | `uint32` | seconds | Countdown remaining to mandatory 7-day (`604,800 s`) auto-restart (saturated at `0`) |
-| `adc` | `uint16` | `0..1023` ADC | Wi-Fi RF-safe `2 Hz` (`500 ms`) 5-sample median filtered `A0` reading |
+| `adc` | `uint16` | `0..1023` ADC | Wi-Fi RF-safe `1 Hz` (`1000 ms`) 5-sample median filtered `A0` reading |
 | `mem` | `[uint32, uint32]` | `[used, free]` bytes | ESP8266 DRAM usage out of `81,920 B` (`80 KB`) |
 | `frag` | `uint8` | `%` | ESP8266 heap fragmentation percentage |
 | `rst` | `uint8` | `0..6` | SDK reset reason code (`0=PWR`, `1=HW_WDT`, `2=EXCP`, `3=SW_WDT`, `4=SW_RST`, `5=WAKE`, `6=EXT_RST`) |
