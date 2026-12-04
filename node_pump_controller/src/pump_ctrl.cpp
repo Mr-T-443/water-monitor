@@ -709,7 +709,14 @@ static void eval_auto_mode(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms,
                            bool epoch_valid, uint32_t epoch_s) {
     if (ctx->pump_on) {
         if (!ctx->lvl_valid) {
+            bool was_sched = (ctx->run_reason == RUN_REASON_SCHEDULE ||
+                              ctx->run_reason == RUN_REASON_RECOVERY);
+            uint8_t saved_mask = ctx->active_sched_mask;
             stop_pump_internal(ctx, now_ms, PUMP_EVT_STOP_LINK_LOSS);
+            if (was_sched) {
+                ctx->recovery_pending = true;
+                ctx->active_sched_mask = saved_mask;
+            }
             return;
         }
         if (is_auto_off_ready(ctx)) {
@@ -932,7 +939,13 @@ void pump_hw_write(bool ssr_on, bool mech_on) {
 }
 
 void pump_hw_force_off(void) {
+    bool ssr_was_on = (g_last_ssr_lvl == 1);
     write_ssr_pin(false);
+    if (ssr_was_on) {
+        ESP.wdtFeed();
+        delay(25U); // >= 1 full 50 Hz AC cycle so zero-cross SSR stops conducting before mech relay opens
+        ESP.wdtFeed();
+    }
     write_mech_relay_pin(false);
 }
 

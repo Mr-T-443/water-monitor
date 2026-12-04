@@ -266,11 +266,11 @@ static_assert(PUMP_ULVL_OFF_CONSEC >= 1U && PUMP_ULVL_OFF_CONSEC <= 30U, "Invali
 /* ============================================================================
  * 8. ADC MODE SWITCH & DIGITAL BUTTON FILTERING / HOLD TIMING
  * ========================================================================== */
-#define INPUT_ADC_PERIOD_MS      50UL        // 20 Hz ADC sampling (Wi-Fi RF safe on ESP8266)
+#define INPUT_ADC_PERIOD_MS      100UL       // 10 Hz ADC sampling (lower Wi-Fi RF mux contention)
 #define INPUT_MODE_AUTO_MAX_ADC  300U        // <= 300 counts -> Automatic mode (LOW)
 #define INPUT_MODE_MAN_MIN_ADC   720U        // >= 720 counts -> Manual mode (HIGH)
 #define INPUT_MODE_MID_ADC       512U        // Boot-time split threshold
-#define INPUT_MODE_STABLE_TICKS  4U          // 4 x 50 ms = 200 ms stability filter
+#define INPUT_MODE_STABLE_TICKS  4U          // 4 x 100 ms = 400 ms stability filter
 
 #define INPUT_BTN_PERIOD_MS      10UL        // 100 Hz button polling
 #define INPUT_BTN_DEBOUNCE_TICKS 5U          // 5 x 10 ms = 50 ms debounce

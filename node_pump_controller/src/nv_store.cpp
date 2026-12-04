@@ -81,6 +81,7 @@ static bool ee_write_slot(uint8_t slot, const pump_nv_rec_t *in) {
     uint32_t sec = nv_slot_sector(slot);
     uint32_t aligned[sizeof(pump_nv_rec_t) / 4U];
     memcpy(aligned, in, sizeof(*in));
+    ESP.wdtFeed();
     if (!ESP.flashEraseSector(sec)) return false;
     return ESP.flashWrite(sec * SPI_FLASH_SEC_SIZE, aligned, sizeof(aligned));
 }

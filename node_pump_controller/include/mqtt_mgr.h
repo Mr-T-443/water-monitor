@@ -84,9 +84,9 @@ typedef struct {
     uint32_t          last_pub_fail_ms;
     uint64_t          uptime_ms;
     uint32_t          connect_failures;
-    uint32_t          resolved_ipv4;
-    bool              dns_done;
-    bool              dns_ok;
+    volatile uint32_t resolved_ipv4;
+    volatile bool     dns_done;
+    volatile bool     dns_ok;
     bool              sub_watlvl_ok;
     bool              sub_cmd_ok;
     bool              sub_mon_mac_ok;

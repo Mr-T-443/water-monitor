@@ -425,6 +425,7 @@ static void step_rx_diag_ping(espnow_rx_t *ctx, uint32_t now_ms) {
         if (++ctx->ping_seq == 0UL) ctx->ping_seq = 1UL;
         ctx->ping_tx_ms = now_ms;
         ctx->ping_tx_us = micros();
+        __asm__ __volatile__("" ::: "memory");
         ctx->ping_inflight = true;
         if (!send_diag_pkt(ctx, ESPNOW_DIAG_PING, ctx->ping_seq, now_ms)) {
             espnow_rx_record_ping_miss(ctx);

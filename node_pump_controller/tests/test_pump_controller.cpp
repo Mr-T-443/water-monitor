@@ -383,6 +383,8 @@ static void test_mqtt_jsonl_and_cmd_security(void) {
     assert(mqtt_parse_cmd_payload(reinterpret_cast<const uint8_t *>("{\"cmd\":\"pump_auto\"}"), 19U) == PUMP_CMD_NONE);
     assert(mqtt_parse_cmd_payload(reinterpret_cast<const uint8_t *>("{\"cmd\":\"pump_on\","), 17U) == PUMP_CMD_NONE);
     assert(mqtt_parse_cmd_payload(reinterpret_cast<const uint8_t *>("{\"cmd\":\"re" "boot\","), 16U) == PUMP_CMD_NONE);
+    const uint8_t nul_cmd[] = "{\"cmd\":\"pump_on\",\0}";
+    assert(mqtt_parse_cmd_payload(nul_cmd, sizeof(nul_cmd) - 1U) == PUMP_CMD_NONE);
     watlvl_rx_t trunc_rx{};
     assert(!mqtt_parse_watlvl_frame(reinterpret_cast<const uint8_t *>("{\"wlvl\":0,"), 10U, &trunc_rx));
     uint8_t mac_tmp[6] = {0};
@@ -1010,6 +1012,23 @@ static void test_dual_relay_sequencer(void) {
     assert(status_led_eval(&sled, 0xFFFFFFF0UL, true, false, true));
     assert(status_led_eval(&sled, 0x00000010UL, true, false, false));
     assert(!status_led_eval(&sled, 0x00000030UL, true, false, false));
+
+    // 7f. Link-loss during scheduled fill re-arms recovery_pending (zero orphaned flash state across midnight)
+    nv_store_test_reset();
+    nv_store_init(&nv);
+    pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
+    uint32_t ep_21 = kDayStartUtc + 21UL * 3600UL;
+    assert(pump_ctrl_on_mqtt(&pc, 2000UL, ep_21, 2U, 1UL, ep_21));
+    pump_ctrl_poll(&pc, &nv, 2000UL, true, true, ep_21);
+    assert(pc.pump_on && pc.run_reason == RUN_REASON_SCHEDULE && nv.live.run_in_progress == 1U);
+    // Link silent > 20 s -> STOP_LINK_LOSS re-arms recovery_pending with preserved slot mask
+    pump_ctrl_poll(&pc, &nv, 2000UL + WATLVL_HOLD_TIMEOUT_MS + 1000UL, false, true, ep_21 + 21UL);
+    assert(!pc.pump_on && pc.recovery_pending && pc.active_sched_mask == 0x07U);
+    // Link returns next morning at 00:05 IST with tank already full (4x lvl=5) -> clears NV cleanly
+    uint32_t ep_m = kDayStartUtc + 86700UL;
+    uint32_t tm = 30000UL, sqm = 10UL;
+    feed_mqtt_rep(&pc, &nv, &tm, &ep_m, &sqm, 5U, PUMP_WLVL_OFF_CONSEC);
+    assert(!pc.pump_on && !pc.recovery_pending && nv.live.run_in_progress == 0U);
 }
 
 static void test_adversarial_fuzz(void) {
