@@ -3,8 +3,8 @@
 Deterministic, fault-isolated three-node environmental, electrical, rainwater, water-tank telemetry, and automatic pump control architecture pairing an **Arduino Leonardo (`ATmega32U4`, 16 MHz)** data-acquisition node, an autonomous **ESP-07 (`ESP8266`, 160 MHz)** Wi-Fi/MQTT/ESP-NOW monitor bridge (`node_water_monitor.local`), and an autonomous **ESP-12F / NodeMCU (`ESP8266`, 160 MHz)** pump controller (`node_pump_controller.local`).
 
 * **Arduino Leonardo (`leonardo/`):** Bare-metal `avr-gcc` pure Data-Acquisition (DAQ) firmware sampling `BMP280`, `INA3221`, `Rain AO`, `SHT40`, `6x Graphite Tank Probes` (`P0..P5`), `Ultrasonic 9600 bps UART` (`D11`/`PB7`/`PCINT7`), and internal `ADC8` CPU temp at `2 Hz` (`8` samples/`4 s`), plus `1` hardcoded water + up to `5` dynamically discovered `DS18B20` probes (`SEARCH ROM` on `D4`) every `1.3 s` (`3` samples/`4 s`). It reduces windows via `25%` IQR trimmed mean / median-of-3, validates frames against hardware faults and slew-rate spikes, maintains `O(1)` 24-hour rolling statistics in static SRAM (`1,796 B` / `70.2%` static SRAM leaving `764 B` for stack; `24,698 B` / `75.4%` Flash), persists `wrom` water-ROM overrides strictly on explicit command in `42 B` dual A/B EEPROM (`ds_ee_store[3]`), leaves tank level and TDS decisions to ESP-07, and streams JSONL telemetry at `38400 bps` over hardware `USART1` every `4 s`.
-* **ESP-07 Monitor Bridge (`esp8266/` — `node_water_monitor`):** Autonomous Wi-Fi STA + mDNS (`node_water_monitor.local`) + hourly SNTP Unix epoch sync + async ICMP gateway ping (`gw_ms`) + password-protected `ArduinoOTA` (`port 8266`) + flash-wear protection (`RF_NO_CAL` + `WiFi.persistent(false)`) + `7-day` monotonic auto-restart. Computes temperature-compensated TDS (`tds_mgr`, splicing `probes.tds`), derives `/watlvl` (`wlvl` via Schmitt hysteresis + wet-above-dry anomaly safety on `probes.adc`, calibrated `ulvl` when configured, and live ultrasonic `mm`), exchanges `/mac` and bidirectional `WLVD` pings (`el`, `en_rtt`) with the pump controller, and publishes four **JSONL MQTT** topics (`/leonardo`, `/watlvl`, `/esp8266`, `/mac`) with multi-broker failover (`mqtt.lan` -> `mqtt.local` -> `192.168.1.1`) and **ESP-NOW** fallback. USB/serial debug output is disabled; `UART0` (`GPIO1`/`GPIO3`) talks directly to Leonardo.
-* **ESP-12F Pump Controller (`node_pump_controller/` — `node_pump_controller`):** Autonomous pump controller with zero runtime Serial/USB dependencies. Shares non-blocking Wi-Fi, mDNS (`node_pump_controller.local`), hourly SNTP, gateway ICMP ping (`gw_ms`), password-protected `ArduinoOTA`, `RF_NO_CAL`, and `7-day` restart. Subscribes to `water_monitor/node_water_monitor/watlvl` (Priority 1) with automatic **ESP-NOW fallback** (Priority 2) and instant MQTT switch-back, deduplicating `seq` counters, rejecting stale/null frames, driving the DC SSR (`GPIO5` `PUMP_SSR_PIN`, Auto ON `== 0` / OFF `>= 5`, `07:00 IST` schedule, `30 min` max-run & `5 min` `+1` level fill-check lockouts, `20 s` link-loss fail-safe OFF), monitoring 3-rail power (`ina3221_mgr`), driving `WS2812B` LEDs, active buzzer, physical START/STOP buttons & AUTO/MANUAL switch, and publishing `/telemetry`, `/events`, `/mac`, and daily `/fill_history`.
+* **ESP-07 Monitor Bridge (`esp8266/` — `node_water_monitor`):** Autonomous Wi-Fi STA + mDNS (`node_water_monitor.local`) + hourly SNTP Unix epoch sync + async ICMP gateway ping (`gw_ms`) + Wi-Fi RF-safe `2 Hz` median-5 `A0` ADC (`adc`) + password-protected `ArduinoOTA` (`port 8266`) + flash-wear protection (`RF_NO_CAL` + `WiFi.persistent(false)`) + `7-day` monotonic auto-restart (`rbt`). Computes temperature-compensated TDS (`tds_mgr`, splicing `probes.tds`), derives `/watlvl` (`wlvl` via Schmitt hysteresis + wet-above-dry anomaly safety on `probes.adc`, calibrated `ulvl` when configured, and live ultrasonic `mm`), exchanges `/mac` and bidirectional `WLVD` pings (`el`, `en_rtt`) with the pump controller, handles `reboot` (Leonardo), `reboot_esp` (ESP-07), and `reboot_all` (Leonardo + ESP-07), and publishes four **JSONL MQTT** topics (`/leonardo`, `/watlvl`, `/esp8266`, `/mac`) with multi-broker failover (`mqtt.lan` -> `mqtt.local` -> `192.168.1.1`) and **ESP-NOW** fallback (`wlvl` + `ulvl`). USB/serial debug output is disabled; `UART0` (`GPIO1`/`GPIO3`) talks directly to Leonardo.
+* **ESP-12F Pump Controller (`node_pump_controller/` — `node_pump_controller`):** Autonomous pump controller with zero runtime Serial/USB dependencies. Shares non-blocking Wi-Fi, mDNS (`node_pump_controller.local`), hourly SNTP, gateway ICMP ping (`gw_ms`), password-protected `ArduinoOTA`, `RF_NO_CAL`, and `7-day` restart (`rbt`). Subscribes to `water_monitor/node_water_monitor/watlvl` (Priority 1) with automatic **ESP-NOW fallback** (Priority 2) and instant MQTT switch-back (without double-counting same-`seq` promotions), rejects stale/null frames, debounces Auto ON (`2` consecutive `lvl == 0`) & Auto OFF / full-skip (`4` consecutive `lvl >= 5`), runs the 3-slot IST schedule (`07:00`, `15:00`, `21:00`, persisted in `36 B` `PCN3` A/B NV flash), allows safe Manual START in both Auto (`lvl < 5`) and Manual modes while enforcing `30 min` max-run, `5 min` `+1` level fill-check, and `20 s` link-loss interlocks, monitors 3-rail power (`ina3221_mgr`), drives `WS2812B` LEDs, active buzzer, physical START/STOP buttons & AUTO/MANUAL switch, and publishes `/telemetry`, `/events`, `/mac`, and daily `/fill_history`.
 
 ---
 
@@ -270,7 +270,8 @@ Every subsystem initializes, runs, detects faults, and recovers independently wi
 | **`GPIO0`** | Boot Mode Select | `3.3V` Rail (Run) / `GND` (UART0 Flash Mode) | `10 kΩ` pull-up to `3.3V` + flash jumper |
 | **`GPIO2`** | Boot Strap + Onboard Blue LED | `3.3V` Rail (active-low onboard blue LED) | `10 kΩ` pull-up to `3.3V` (must be HIGH at boot) |
 | **`GPIO15`** | Boot Mode Select | `GND` | `10 kΩ` pull-down resistor to `GND` (must be LOW at boot) |
-| **`GPIO4, 5, 12, 13, 14, 16, ADC`** | Unused | Leave unconnected / floating | Not used in production firmware |
+| **`ADC` (`A0`)** | Analog Input (`0..1023`) | Sampled at `2 Hz` (`500 ms`, 5-sample median) | Reported as `adc` on `/esp8266`; paused during OTA for Wi-Fi RF safety |
+| **`GPIO4, 5, 12, 13, 14, 16`** | Unused | Leave unconnected / floating | Not used in production firmware |
 
 ### 4.3 NodeMCU ESP-12F (`node_pump_controller`, `3.3 V` Logic) Pinout
 
@@ -501,16 +502,16 @@ Driven as a pure digital GPIO output (`UART1` TX is never enabled):
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | **1. Leonardo Sensor Data** | `water_monitor/node_water_monitor/leonardo` | `4 s` | No | `2 x 1104 B` | Enriched DAQ JSONL (`{...}\n` incl. ESP-07 `probes.tds`) |
 | **2. Water Level (`wlvl`/`ulvl`/`mm`)** | `water_monitor/node_water_monitor/watlvl` | `4 s` | Yes | `2 x 96 B` | `{"ep":...,"wlvl":0..5\|null,"ulvl":0..5\|null,"mm":<u16>\|null,"seq":<u32>}\n` |
-| **3. ESP-07 Telemetry** | `water_monitor/node_water_monitor/esp8266` | `4 s` | Yes | `2 x 224 B` | `ep`, host, IP, RSSI, `gw_ms`, uptime, DRAM `[used,free]`, `el`, `en_rtt` (`{}\n` LWT) |
-| **4. Pump Telemetry** | `water_monitor/node_pump_controller/telemetry` | `4 s` | Yes | `2 x 768 B` | ESP-12F health, `gw_ms`, `src`, `pump`, `mode`, `espnow`, `en_rtt`, 3-rail `ina` (`{}\n` LWT) |
+| **3. ESP-07 Telemetry** | `water_monitor/node_water_monitor/esp8266` | `4 s` | Yes | `2 x 224 B` | `ep`, host, IP, RSSI, `gw_ms`, `up`, `rbt`, `adc`, DRAM `[used,free]`, `el`, `en_rtt` (`{}\n` LWT) |
+| **4. Pump Telemetry** | `water_monitor/node_pump_controller/telemetry` | `4 s` | Yes | `2 x 768 B` | ESP-12F health, `rbt`, `gw_ms`, `src`, `pump`, `mode`, `sched_mask`, `espnow`, `en_rtt`, 3-rail `ina` (`{}\n` LWT) |
 | **5. Pump Events & History** | `.../events` & `.../fill_history` | On event / boot | No / Yes | `4 x 160 B` / `1792 B` | State/fault events (`events`) and daily 12 AM IST `0->5` fill & lockout log |
 | **6. Discovery MACs** | `.../node_water_monitor/mac` & `.../node_pump_controller/mac` | Connect | Yes | Single-shot | Runtime STA MAC discovery for automatic ESP-NOW pairing |
-| **7. Monitor Commands** | `water_monitor/node_water_monitor/cmd` | On demand | No | Subscribed | `wrom`, `tds_cal`, `tds_reset`, `cfg` (`wet_on/off`, `u_empty/full`), and `reboot` |
-| **8. Pump Commands** | `water_monitor/node_pump_controller/cmd` | On demand | No | Subscribed | `pump_on`, `pump_off`, `fill_history`, and `reboot` (mode switch stays physical `A0`) |
+| **7. Monitor Commands** | `water_monitor/node_water_monitor/cmd` | On demand | No | Subscribed | `wrom`, `tds_cal`, `tds_reset`, `cfg`, `reboot` (Leo), `reboot_esp` (ESP-07), `reboot_all` |
+| **8. Pump Commands** | `water_monitor/node_pump_controller/cmd` | On demand | No | Subscribed | `pump_on` / `start`, `pump_off` / `stop`, `fill_history`, and `reboot` (mode switch stays physical `A0`) |
 
 * **ESP-07 Level Decision & ESP-NOW Link Verification (`node_water_monitor` -> `node_pump_controller`):**
   1. **Priority 1 (MQTT over Wi-Fi):** ESP-07 applies configurable Schmitt hysteresis (default `< 820` wet / `> 880` dry) to `leonardo.probes.adc`, rejects impossible wet-above-dry anomalies as `"wlvl": null` (self-healing once contiguous), derives calibrated `ulvl` (`u_empty`/`u_full`) when configured, forwards `usonic.mm[0]` as `"mm"`, and publishes `/watlvl`.
-  2. **Priority 2 (ESP-NOW Link Check & Backup):** When `wlvl` is valid, `node_water_monitor` transmits the `16-byte` CRC-16 `watlvl_espnow_pkt_t` every `4 s` and runs periodic `WLVD` ping/pong checks (`el: 0|1`, `en_rtt`). Pump Controller prefers MQTT `/watlvl` when healthy (`<= 12 s`) and seamlessly fails over to ESP-NOW when MQTT is silent (`> 12 s`), switching back as soon as MQTT recovers.
+  2. **Priority 2 (ESP-NOW Link Check & Backup):** When `wlvl` or `ulvl` is valid, `node_water_monitor` transmits the `16-byte` CRC-16 `watlvl_espnow_pkt_t` (carrying `wlvl`, nullable `WLVL_NULL`, and `ulvl` bits `[5:3]`) every `4 s` and runs periodic `WLVD` ping/pong checks (`el: 0|1`, `en_rtt`). Pump Controller prefers MQTT `/watlvl` when healthy (`<= 12 s`) and seamlessly fails over to ESP-NOW when MQTT is silent (`> 12 s`), switching back via same-`seq` promotion without double-counting consecutive level streaks.
 
 ### 8.3 Example JSONL Payload — `water_monitor/node_water_monitor/leonardo`
 
@@ -538,7 +539,7 @@ Driven as a pure digital GPIO output (`UART1` TX is never enabled):
 ### 8.4 Example JSONL Payload — `water_monitor/node_water_monitor/esp8266` & `/watlvl`
 
 ```json
-{"ep":1796200000,"host":"node_water_monitor.local","ip":"192.168.1.14","rssi":-64,"gw_ms":1.4,"up":1507,"mem":[34816,47104],"el":1,"en_rtt":1.5}
+{"ep":1796200000,"host":"node_water_monitor.local","ip":"192.168.1.14","rssi":-64,"gw_ms":1.4,"up":1507,"rbt":603293,"adc":405,"mem":[34876,47044],"el":1,"en_rtt":1.5}
 ```
 ```json
 {"ep":1796200000,"wlvl":0,"ulvl":null,"mm":null,"seq":12}
@@ -547,10 +548,10 @@ Driven as a pure digital GPIO output (`UART1` TX is never enabled):
 ### 8.5 Pump Controller Operating Modes, Scheduling, Safety & JSONL MQTT
 
 - **Automatic Mode (`A0` LOW):**
-  - **Daily Schedule (`SCHEDULE_HOUR=7`, `SCHEDULE_MINUTE=0`, `SCHEDULE_TZ_OFFSET_S=19800` IST):** At 07:00, skips if `wlvl == 5`, starts pump to fill to `5` if `wlvl <= 4`. Daily completion and `run_in_progress` persist in CRC-16 dirty-flag flash (`nv_store`). If power drops during 07:00 or mid-fill, the controller waits for live level verification after reboot before deciding whether to run/resume—never blindly restarts.
-  - **Level Control:** Starts automatically at `wlvl == 0` (Empty) and stops at `wlvl == 5` (Full). Stops on total link loss (`> 20 s` without MQTT or ESP-NOW).
+  - **3-Slot Daily Schedule (`07:00`, `15:00`, `21:00` IST, `SCHEDULE_SLOT_COUNT=3`, `SCHEDULE_TZ_OFFSET_S=19800`):** At each slot time, skips (after `4` consecutive `lvl >= 5` confirmations) or starts filling to `5` if `lvl <= 4` (coalescing multiple missed due slots after an outage into a single run). Daily slot bitmasks (`done_slot_mask`, `run_slot_mask`) and `run_in_progress` persist in CRC-16 dirty-flag `36 B` A/B flash (`PCN3`). If power drops mid-fill, the controller waits for live level verification after reboot before deciding whether to run/resume—never blindly restarts.
+  - **Consecutive-Reading Level Control & Manual Override:** Starts automatically on `2` consecutive `wlvl == 0` readings (`PUMP_WLVL_ON_CONSEC`), and stops automatically on `4` consecutive `wlvl >= 5` readings (`PUMP_WLVL_OFF_CONSEC`). Explicit Manual START (`pump_on`/`start` or `3 s` physical START) is also permitted in Auto mode when `lvl_valid && lvl < 5 && fault == none && !pump_on`, auto-stopping on `4` consecutive level `5`s. Stops immediately on total link loss (`> 20 s` without MQTT or ESP-NOW). (`ulvl` is tracked passively by default, `PUMP_ULVL_ENABLED = 0`.)
 - **Manual Mode (`A0` HIGH):**
-  - Explicit START/STOP only (3 s physical button hold or MQTT `pump_on`/`pump_off`). Ignores water levels (`0` and `5`) and ignores the 07:00 schedule.
+  - Explicit START/STOP only (3 s physical button hold or MQTT `pump_on`/`pump_off`). Ignores `0`/`5` water levels and ignores the 3-slot schedule.
 - **Always-Active Safety Protections (Auto, Manual & MQTT):**
   - **30-Minute Continuous Runtime Cutoff (`PUMP_MAX_RUN_MS`):** Forces SSR `LOW`, sounds buzzer alarm, strobes WS2812B red, and latches fault for **3 hours** (`PUMP_FAULT_LOCKOUT_MS`, persisted across brief power drops).
   - **5-Minute Fill Verification (`PUMP_FILL_CHECK_MS`):** Tank must rise by at least `+1` level (`PUMP_MIN_FILL_LVL_STEP = 1`) within 5 minutes of pump start, else forces SSR `LOW` and triggers the same 3-hour fault lockout.
@@ -620,8 +621,8 @@ make release
 
 # Build individual targets
 make build-leonardo          # -> build/leonardo/sht40_node.hex (24,698 B Flash, 1,796 B SRAM, 42 B EEPROM)
-make build-esp8266           # -> build/esp8266/firmware.bin (354,032 B bin; 349,883 B ELF Flash, 34,816 B RAM)
-make build-pump              # -> build/node_pump_controller/firmware.bin (363,712 B bin; 359,559 B ELF Flash, 36,640 B RAM)
+make build-esp8266           # -> build/esp8266/firmware.bin (354,544 B bin; 350,399 B ELF Flash, 34,876 B RAM)
+make build-pump              # -> build/node_pump_controller/firmware.bin (364,784 B bin; 360,627 B ELF Flash, 36,680 B RAM)
 make build-nodemcuv2         # -> build/esp8266/firmware_nodemcuv2.bin
 make build-pump-nodemcuv2    # -> build/node_pump_controller/firmware_nodemcuv2.bin
 
@@ -654,7 +655,7 @@ make distclean
 
 * **ESP-07 Hardware Details (Verified on `/dev/ttyUSB0` via CH340):**
   * **SoC:** `ESP8266EX`, `26 MHz` crystal, `160 MHz` CPU, `80 KB` RAM, Wi-Fi (STA MAC configured via `ESPNOW_WATER_MON_MAC` in `.env` or MQTT `/mac`).
-  * **Flash:** `1 MB` (`Manufacturer: 68`, `Device: 4014`), `esp07` PlatformIO environment (`eagle.flash.1m64.ld`, `349,883 B` / `36.5%` Flash, `34,816 B` / `42.5%` RAM).
+  * **Flash:** `1 MB` (`Manufacturer: 68`, `Device: 4014`), `esp07` PlatformIO environment (`eagle.flash.1m64.ld`, `350,399 B` / `36.6%` Flash, `34,876 B` / `42.6%` RAM).
 * **ESP-07 Initial USB-UART Flashing & Boot Strapping:**
   * Ensure `CH_PD` (`EN`), `GPIO0`, and `GPIO2` have `10 kΩ` pull-ups to `3.3V` and `GPIO15` has a `10 kΩ` pull-down to `GND`.
   * Before flashing over `GPIO1`/`GPIO3` with a `3.3V` USB-UART adapter, disconnect the `BSS138` level-shifter `LV1`/`LV2` jumpers so the Leonardo's `TX1` does not contend on `GPIO3`, hold `GPIO0` `LOW`, and reset. Reconnect `LV1`/`LV2` afterward—all future updates use wireless password-protected OTA (`make upload-esp8266-ota`).

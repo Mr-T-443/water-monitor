@@ -85,8 +85,8 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 - **`wrom`:** `ds18b20.water` updates on `/leonardo` and any matching dynamic ROM key is evicted from `ds18b20`.
 - **`tds_cal` / `tds_reset`:** `probes.tds` updates (or resets its 24-hour `[live, avg, min, max]` stats) on `/leonardo`.
 - **`cfg`:** `watlvl.wlvl`, `watlvl.ulvl`, and `probes.tds` immediately reflect the new thresholds/geometry on subsequent `4 s` frames.
-- **Water node `reboot`:** ESP-07 forwards `{"cmd":"reboot"}\n` to Leonardo over UART1 (ESP-07 stays online); Leonardo pauses briefly, then `leonardo.up` resets near `0` and `leonardo.rbt` resets near `604800`.
-- **Pump `pump_on` / `pump_off`:** `node_pump_controller/telemetry` updates `pump` and `reason` on the next `4 s` tick (mode changes are controlled strictly by the physical `A0` switch).
+- **Water node `reboot` / `reboot_esp` / `reboot_all`:** `reboot` forwards `{"cmd":"reboot"}\n` to Leonardo over UART0 (`leonardo.up` resets near `0`, `leonardo.rbt` near `604800`); `reboot_esp` restarts ESP-07 cleanly (`esp8266.up` resets near `0`); `reboot_all` sends UART0 `reboot` to Leonardo, drains TX + `50 ms`, then restarts ESP-07.
+- **Pump `pump_on` / `pump_off`:** `node_pump_controller/telemetry` updates `pump` and `reason` on the next `4 s` tick (`pump_on` works in Manual mode and in Auto mode when `lvl_valid && lvl < 5 && fault == none && !pump_on`; mode changes stay physical via `A0`).
 - **Pump `fill_history` / `get_fill_history`:** ESP-12F immediately publishes the current daily RAM `0 -> 5` log snapshot (including live elapsed time for any active `0 -> 5` fill) to `water_monitor/node_pump_controller/fill_history`.
 - **Pump `reboot`:** Pump controller sets relay OFF, closes MQTT, and restarts ESP-12F (`up` resets near `0`).
 
@@ -107,7 +107,7 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 
 **Example Payload:**
 ```json
-{"ep":1796200000,"host":"node_water_monitor.local","ip":"192.168.1.14","rssi":-64,"gw_ms":1.4,"up":1507,"mem":[39120,42800],"el":1,"en_rtt":2.6}
+{"ep":1796200000,"host":"node_water_monitor.local","ip":"192.168.1.14","rssi":-64,"gw_ms":1.4,"up":1507,"rbt":603293,"adc":405,"mem":[34876,47044],"el":1,"en_rtt":2.6}
 ```
 
 | Field | Type | Range / Unit | Meaning |
@@ -118,6 +118,8 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 | `rssi` | `int` | dBm (typ. `-100..-30`) | Wi-Fi signal strength |
 | `gw_ms` | `float \| null` | ms (0.1 ms precision) | Non-blocking lwIP raw ICMP Echo RTT to AP gateway (`null` if timed out) |
 | `up` | `uint32` | seconds | ESP-07 uptime (auto-restarts at `604800 s` = 7 days) |
+| `rbt` | `uint32` | seconds | Countdown remaining to mandatory 7-day (`604,800 s`) auto-restart (saturated at `0`) |
+| `adc` | `uint16` | `0..1023` ADC | Wi-Fi RF-safe `2 Hz` (`500 ms`) 5-sample median filtered `A0` reading |
 | `mem` | `[uint32, uint32]` | `[used, free]` bytes | ESP8266 DRAM usage out of `81,920 B` (`80 KB`) |
 | `el` | `0 \| 1` | boolean int | ESP-NOW peer link (`1` = ACK within `12 s`, `0` = down/unconfigured) |
 | `en_rtt` | `float \| null` | ms (0.1 ms precision) | Bidirectional ESP-NOW `WLVD` ping/pong round-trip latency (`null` if stale/down) |
@@ -220,7 +222,7 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 ---
 
 ### 4.4 `water_monitor/node_pump_controller/telemetry`, `/events`, and `/mac` (ESP-12F Pump Controller)
-- **`/telemetry`:** Retained `true`, cadence `4 s`, max size `768 B`, LWT `{}\n`. Reports: `ep`, `host`, `ip`, `mac`, `rssi`, `gw_ms` (async gateway ICMP RTT ms or `null`), `up`, `mem` (`[used,free]`), physical `mode` (`"auto"` / `"manual"`), `adc`, `lvl`, `src` (`"none"` / `"mqtt"` / `"espnow"`), `seq`, `pump` (`0|1`), `reason`, `run_s`, `fault`, `flt_rem`, `flt_cnt`, `sched_day`, `rec`, `espnow`, `en_ack`, `en_rtt` (bidirectional `WLVD` ESP-NOW RTT ms or `null`), `mrx`, `erx`, `dup`, `stale`, `pok`, `drop`, and 3-rail `ina` (`{"24v","5v","3.3v"} | null` each with `v`, `i`, `w`, `sv`).
+- **`/telemetry`:** Retained `true`, cadence `4 s`, max size `768 B`, LWT `{}\n`. Reports: `ep`, `host`, `ip`, `mac`, `rssi`, `gw_ms` (async gateway ICMP RTT ms or `null`), `up`, `rbt` (seconds left to 7-day reboot, saturated at `0`), `mem` (`[used,free]`), physical `mode` (`"auto"` / `"manual"`), `adc`, `lvl`, `src` (`"none"` / `"mqtt"` / `"espnow"`), `seq`, `pump` (`0|1`), `reason`, `run_s`, `fault`, `flt_rem`, `flt_cnt`, `sched_day`, `sched_mask` (`0..7` bitmask for `07:00`/`15:00`/`21:00` IST slots), `rec`, `espnow`, `en_ack`, `en_rtt` (bidirectional `WLVD` ESP-NOW RTT ms or `null`), `mrx`, `erx`, `dup`, `stale`, `pok`, `drop`, and 3-rail `ina` (`{"24v","5v","3.3v"} | null` each with `v`, `i`, `w`, `sv`).
 - **`/events`:** Retained `false`, max size `160 B`, on-event JSONL (e.g., `{"ep":...,"evt":"fault_timeout_30m","mode":"auto","pump":0,"lvl":1,"fault":"timeout_30m","run_s":1800}\n`).
 - **`/mac` (and `node_water_monitor/mac`):** Retained `true`, published at startup/reconnect (`{"ep":...,"mac":"a4:cf:12:34:56:78","host":"node_pump_controller.local"}\n`) for mutual ESP-NOW peer auto-pairing.
 
@@ -238,10 +240,10 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 - `logs[]`: Chronological array of `{tp, st, en, dur, rsn[, flt]}` (`tp` is `"fill"` or `"lockout"`, `flt` present on lockouts as `"timeout_30m"` / `"no_fill_5m"`, `st`/`en` in Unix seconds or `0` if SNTP unsynced, `dur` in seconds, `rsn` one of `auto_low`, `schedule`, `recovery`, `button`, `mqtt`).
 
 **Pump Safety Interlocks (Enforced in Firmware `pump_ctrl.cpp`):**
-- **Auto Mode (`A0` LOW):** Starts at `lvl == 0`, stops at `lvl == 5`, and runs 07:00 AM IST daily fill (skips if `lvl == 5`, fills to `5` if `lvl <= 4`). Stops on total link loss (`> 20 s`). Stopping at `lvl == 0` inhibits Auto-Low until `lvl > 0` or mode toggle.
-- **Manual Mode (`A0` HIGH):** Explicit START/STOP only (3 s button hold or MQTT `pump_on`/`pump_off`); ignores `0`/`5` water levels and 07:00 schedule.
+- **Auto Mode (`A0` LOW):** Starts on `2` consecutive `wlvl == 0` readings, stops on `4` consecutive `wlvl >= 5` readings, and runs **3 daily scheduled fills (`07:00`, `15:00`, `21:00` IST)** (`sched_mask` bitmask `0..7`; confirms `4x` `lvl >= 5` to skip, fills to `5` if `lvl <= 4`, coalesces missed due slots across outages). Manual START (`pump_on`/`start` or physical START) is also permitted when `lvl_valid && lvl < 5 && fault == none && !pump_on`, auto-stopping at `4x lvl 5`. Stops immediately on total link loss (`> 20 s`). Stopping at `lvl == 0` inhibits Auto-Low until `lvl > 0` or mode toggle. (`ulvl` is decoded passively when `PUMP_ULVL_ENABLED = 0`.)
+- **Manual Mode (`A0` HIGH):** Explicit START/STOP only (3 s button hold or MQTT `pump_on`/`pump_off`); ignores `0`/`5` water levels and the 3-slot schedule.
 - **30-Minute Max-Run & Universal 5-Minute `+1 Level` Fill-Check Lockouts:** Both Auto and Manual enforce a `30 min` continuous runtime cutoff and require the tank to rise by at least `+1` level within `5 min` of starting (`0 -> >= 1`, `3 -> >= 4`, `4 -> 5`, only `5` passes at `5`). Violations latch a `3-hour` persisted lockout cleared by holding START + STOP for `3 s`.
-- **Hardware & Flash Guards:** `GPIO5` DC SSR (active-HIGH, recommend external `10 kΩ` pull-down), `GPIO15` `10 kΩ` pull-down, `GPIO2` WS2812B UART1 TX (`10 kΩ` pull-up), and dedicated dual-sector A/B flash stores (`0xFA`/`0xFB` on `esp07` `1M64`, `0x3FA`/`0x3FB` on `esp12e` `4M1M`) keeping `RF_CAL` sectors untouched.
+- **Hardware & Flash Guards:** `GPIO5` DC SSR (active-HIGH, recommend external `10 kΩ` pull-down), `GPIO15` `10 kΩ` pull-down, `GPIO2` WS2812B UART1 TX (`10 kΩ` pull-up), and dedicated dual-sector A/B flash stores (`0xFA`/`0xFB` on `esp07` `1M64`, `0x3FA`/`0x3FB` `PCN3` on `esp12e` `4M1M`) keeping `RF_CAL` sectors untouched.
 
 ---
 
@@ -324,12 +326,17 @@ Disable ultrasonic `ulvl` mapping:
 
 - **Ultrasonic Cross-Field Rule:** Either set **both `u_empty: 0` and `u_full: 0`** (disables `ulvl` -> `null`), OR set **`1 <= u_full < u_empty <= 4500`**. Both `mqtt_mgr.cpp` (`parse_cfg_fields`) and `tds_mgr.cpp` (`ulvl_cfg_valid`) enforce this exact `[0..4500]` range, and `leo_uart.cpp` requires `u_full > 0` to emit `ulvl`.
 
-#### 5) Restart Water Monitor (Arduino Leonardo) (`reboot`)
+#### 5) Restart Commands (`reboot`, `reboot_esp`, `reboot_all`)
 ```json
 {"cmd":"reboot"}
+{"cmd":"reboot_esp"}
+{"cmd":"reboot_all"}
 ```
 - **Max Payload:** `128 B` (min `14 B`).
-- **Behavior:** ESP-07 queues `{"cmd":"reboot"}\n` over UART0 to Leonardo, which drains active TX and performs a clean WDT reset. Always guard behind a confirmation dialog in UIs.
+- **Behavior:**
+  - `reboot`: queues `{"cmd":"reboot"}\n` over UART0 to Arduino Leonardo only (ESP-07 stays online).
+  - `reboot_esp`: performs a clean non-blocking MQTT shutdown and restarts ESP-07 (`up` resets near `0`, `rbt` near `604800`).
+  - `reboot_all`: queues `{"cmd":"reboot"}\n` over UART0 to Leonardo, waits for TX completion + `50 ms` drain, then restarts ESP-07. Guard destructive reboots behind a confirmation modal.
 
 ---
 
@@ -339,7 +346,7 @@ Disable ultrasonic `ulvl` mapping:
 
 | Command Payload | Effect |
 |---|---|
-| `{"cmd":"pump_on"}` (or `"start"`) | Manual-mode ON (honors 30-min max-run, universal +1 lvl 5-min fill-check, and 3-hour lockout). |
+| `{"cmd":"pump_on"}` (or `"start"`) | Starts pump in Manual mode OR in Auto mode when `lvl_valid && lvl < 5 && fault == none && !pump_on` (honors 30-min max-run, universal +1 lvl 5-min fill-check, Auto lvl-5 stop, and 3-hour lockout). |
 | `{"cmd":"pump_off"}` (or `"stop"`) | Stops pump immediately (works in Auto and Manual modes). |
 | `{"cmd":"fill_history"}` (or `"get_fill_history"`) | Immediately publishes the daily `0 -> 5` RAM log snapshot to `water_monitor/node_pump_controller/fill_history`. |
 | `{"cmd":"reboot"}` | Forces pump SSR OFF, shuts down MQTT cleanly, and restarts the ESP-12F. |
