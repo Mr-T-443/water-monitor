@@ -429,6 +429,7 @@ static void test_mqtt_jsonl_and_cmd_security(void) {
     assert(strstr(buf, "\"rst\":4") != nullptr && strstr(buf, "\"stk\":[0,0]") != nullptr);
     assert(strstr(buf, "\"en_ok\":12") != nullptr && strstr(buf, "\"en_fail\":1") != nullptr);
     assert(strstr(buf, "\"en_ign\":44") != nullptr && strstr(buf, "\"en_bad\":0") != nullptr);
+    assert(strstr(buf, "\"ssr\":0,\"rly\":0,\"rseq\":\"off\"") != nullptr);
     assert(strstr(buf, "\"gw_ms\":1.7") != nullptr);
     assert(strstr(buf, "\"en_rtt\":2.4") != nullptr);
     assert(strstr(buf, INA3221_INVERT_SHUNT
@@ -868,6 +869,88 @@ static void test_consecutive_debouncing_mqtt_espnow_and_ulvl(void) {
     assert(pc.lvl_valid && pc.wlvl_trk.valid && pc.active_src == LVL_SRC_MQTT);
 }
 
+static void test_dual_relay_sequencer(void) {
+    nv_store_test_reset();
+    nv_store_t nv;
+    nv_store_init(&nv);
+    pump_ctrl_t pc;
+    // Start near uint32_t rollover to verify unsigned wraparound across 2 s / 3 s delays
+    uint32_t t = 0xFFFFFA00UL;
+    uint32_t ep = kDayStartUtc + 3600UL;
+    pump_ctrl_init(&pc, &nv, OP_MODE_MANUAL, t);
+    assert(pc.relay_seq == RELAY_SEQ_OFF && !pc.mech_relay_on && !pc.ssr_on);
+    assert(!pump_ctrl_relays_active(&pc));
+
+    // 1. Pump ON: Mech Relay closes immediately, SSR waits full 2000 ms across uint32_t rollover
+    assert(pump_ctrl_on_mqtt(&pc, t, ep, 1U, 1UL, ep));
+    assert(pump_ctrl_request_start(&pc, &nv, true, t, ep));
+    pump_ctrl_poll(&pc, &nv, t, true, true, ep);
+    assert(pc.relay_seq == RELAY_SEQ_STARTING && pc.mech_relay_on && !pc.ssr_on);
+    assert(pump_ctrl_relays_active(&pc));
+
+    pump_ctrl_poll(&pc, &nv, t + PUMP_RELAY_ON_DELAY_MS - 1UL, true, true, ep + 1UL);
+    assert(pc.relay_seq == RELAY_SEQ_STARTING && pc.mech_relay_on && !pc.ssr_on);
+
+    pump_ctrl_poll(&pc, &nv, t + PUMP_RELAY_ON_DELAY_MS, true, true, ep + 2UL);
+    assert(pc.relay_seq == RELAY_SEQ_ON && pc.mech_relay_on && pc.ssr_on);
+
+    // 2. Pump OFF: SSR opens immediately, Mech Relay waits full 3000 ms
+    uint32_t t_off = t + PUMP_RELAY_ON_DELAY_MS + 5000UL;
+    assert(pump_ctrl_request_stop(&pc, &nv, t_off, ep + 7UL));
+    pump_ctrl_poll(&pc, &nv, t_off, true, true, ep + 7UL);
+    assert(pc.relay_seq == RELAY_SEQ_STOPPING && !pc.ssr_on && pc.mech_relay_on);
+    assert(pump_ctrl_relays_active(&pc));
+
+    pump_ctrl_poll(&pc, &nv, t_off + PUMP_RELAY_OFF_DELAY_MS - 1UL, true, true, ep + 9UL);
+    assert(pc.relay_seq == RELAY_SEQ_STOPPING && !pc.ssr_on && pc.mech_relay_on);
+
+    pump_ctrl_poll(&pc, &nv, t_off + PUMP_RELAY_OFF_DELAY_MS, true, true, ep + 10UL);
+    assert(pc.relay_seq == RELAY_SEQ_OFF && !pc.ssr_on && !pc.mech_relay_on);
+    assert(!pump_ctrl_relays_active(&pc));
+
+    // 3. Interrupted STARTING -> STOP immediately opens mech relay (SSR never conducted)
+    uint32_t t3 = t_off + 10000UL;
+    assert(pump_ctrl_request_start(&pc, &nv, true, t3, ep + 20UL));
+    pump_ctrl_poll(&pc, &nv, t3, true, true, ep + 20UL);
+    assert(pc.relay_seq == RELAY_SEQ_STARTING && pc.mech_relay_on && !pc.ssr_on);
+    assert(pump_ctrl_request_stop(&pc, &nv, t3 + 500UL, ep + 20UL));
+    pump_ctrl_poll(&pc, &nv, t3 + 500UL, true, true, ep + 20UL);
+    assert(pc.relay_seq == RELAY_SEQ_OFF && !pc.mech_relay_on && !pc.ssr_on);
+
+    // 4. Interrupted STOPPING -> START keeps mech relay closed without chatter, waits fresh 2 s
+    uint32_t t4 = t3 + 2000UL;
+    assert(pump_ctrl_request_start(&pc, &nv, true, t4, ep + 22UL));
+    pump_ctrl_poll(&pc, &nv, t4, true, true, ep + 22UL);
+    pump_ctrl_poll(&pc, &nv, t4 + PUMP_RELAY_ON_DELAY_MS, true, true, ep + 24UL);
+    assert(pc.relay_seq == RELAY_SEQ_ON);
+    assert(pump_ctrl_request_stop(&pc, &nv, t4 + 4000UL, ep + 26UL));
+    pump_ctrl_poll(&pc, &nv, t4 + 4000UL, true, true, ep + 26UL);
+    assert(pc.relay_seq == RELAY_SEQ_STOPPING);
+    assert(pump_ctrl_request_start(&pc, &nv, true, t4 + 5000UL, ep + 27UL));
+    pump_ctrl_poll(&pc, &nv, t4 + 5000UL, true, true, ep + 27UL);
+    assert(pc.relay_seq == RELAY_SEQ_STARTING && pc.mech_relay_on && !pc.ssr_on);
+    pump_ctrl_poll(&pc, &nv, t4 + 5000UL + PUMP_RELAY_ON_DELAY_MS, true, true, ep + 29UL);
+    assert(pc.relay_seq == RELAY_SEQ_ON && pc.mech_relay_on && pc.ssr_on);
+
+    // 5. Safety fault during ON must still complete STOPPING -> OFF even while locked out!
+    uint32_t t_flt = t4 + 5000UL + PUMP_MAX_RUN_MS;
+    pump_ctrl_poll(&pc, &nv, t_flt, true, true, ep + 1830UL);
+    assert(pc.fault == PUMP_FAULT_TIMEOUT_30M && pc.relay_seq == RELAY_SEQ_STOPPING &&
+           !pc.ssr_on && pc.mech_relay_on);
+    pump_ctrl_poll(&pc, &nv, t_flt + PUMP_RELAY_OFF_DELAY_MS, true, true, ep + 1833UL);
+    assert(pc.fault == PUMP_FAULT_TIMEOUT_30M && pc.relay_seq == RELAY_SEQ_OFF &&
+           !pc.ssr_on && !pc.mech_relay_on);
+
+    // 6. OTA force-off clears both outputs immediately
+    assert(pump_ctrl_ack_fault(&pc, &nv, t_flt + 4000UL));
+    assert(pump_ctrl_request_start(&pc, &nv, true, t_flt + 5000UL, ep + 1835UL));
+    pump_ctrl_poll(&pc, &nv, t_flt + 5000UL, true, true, ep + 1835UL);
+    pump_ctrl_poll(&pc, &nv, t_flt + 5000UL + PUMP_RELAY_ON_DELAY_MS, true, true, ep + 1837UL);
+    assert(pc.relay_seq == RELAY_SEQ_ON);
+    pump_ctrl_force_off(&pc, &nv, t_flt + 8000UL, ep + 1838UL);
+    assert(!pc.pump_on && pc.relay_seq == RELAY_SEQ_OFF && !pc.ssr_on && !pc.mech_relay_on);
+}
+
 static void test_adversarial_fuzz(void) {
     uint32_t seed = 0x51A7BEEFUL;
     uint8_t buf[180];
@@ -910,6 +993,7 @@ int main(void) {
     test_phase2_safety_and_universal_fill_regressions();
     test_daily_fill_history_and_midnight_reset();
     test_consecutive_debouncing_mqtt_espnow_and_ulvl();
+    test_dual_relay_sequencer();
     test_adversarial_fuzz();
     printf("ALL PUMP CONTROLLER UNIT & ADVERSARIAL TESTS PASSED\n");
     return 0;

@@ -27,6 +27,7 @@ static const char *const kFaultNames[] = { "none", "timeout_30m", "no_fill_5m" }
 static const char *const kReasonNames[] = {
     "none", "auto_low", "schedule", "recovery", "button", "mqtt"
 };
+static const char *const kSeqNames[] = { "off", "starting", "on", "stopping" };
 static const char *const kEvtNames[] = {
     "none", "start_auto", "start_schedule", "start_recovery", "start_user",
     "stop_full", "stop_user", "stop_mode_change", "stop_link_loss",
@@ -48,6 +49,10 @@ const char *pump_run_reason_name(pump_run_reason_t reason) {
 
 const char *pump_event_name(pump_event_t evt) {
     return (evt <= PUMP_EVT_MODE_CHANGED) ? kEvtNames[evt] : "none";
+}
+
+const char *relay_seq_name(relay_seq_state_t seq) {
+    return (seq <= RELAY_SEQ_STOPPING) ? kSeqNames[seq] : "off";
 }
 
 static void push_evt(pump_ctrl_t *ctx, pump_event_t evt) {
@@ -159,6 +164,8 @@ void pump_ctrl_init(pump_ctrl_t *ctx, nv_store_t *nv, op_mode_t initial_mode, ui
     ctx->op_mode = initial_mode;
     ctx->last_rx_ms = now_ms;
     ctx->pump_on = false;
+    ctx->relay_seq = RELAY_SEQ_OFF;
+    ctx->relay_seq_since_ms = now_ms;
 
     if (!nv) return;
     ctx->last_sched_day_id = nv->live.last_done_day_id;
@@ -753,6 +760,59 @@ bool pump_ctrl_ack_fault(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms) {
     return true;
 }
 
+static void set_relay_seq(pump_ctrl_t *ctx, relay_seq_state_t next, uint32_t now_ms) {
+    ctx->relay_seq = next;
+    ctx->relay_seq_since_ms = now_ms;
+    ctx->mech_relay_on = (next != RELAY_SEQ_OFF);
+    ctx->ssr_on = (next == RELAY_SEQ_ON);
+}
+
+static void step_relay_starting(pump_ctrl_t *ctx, bool want_on, uint32_t now_ms) {
+    if (!want_on) {
+        set_relay_seq(ctx, RELAY_SEQ_OFF, now_ms);
+    } else if (elapsed_ms_safe(now_ms, ctx->relay_seq_since_ms) >= PUMP_RELAY_ON_DELAY_MS) {
+        set_relay_seq(ctx, RELAY_SEQ_ON, now_ms);
+    }
+}
+
+static void step_relay_stopping(pump_ctrl_t *ctx, bool want_on, uint32_t now_ms) {
+    if (want_on) {
+        set_relay_seq(ctx, RELAY_SEQ_STARTING, now_ms);
+    } else if (elapsed_ms_safe(now_ms, ctx->relay_seq_since_ms) >= PUMP_RELAY_OFF_DELAY_MS) {
+        set_relay_seq(ctx, RELAY_SEQ_OFF, now_ms);
+    }
+}
+
+void pump_ctrl_step_relays(pump_ctrl_t *ctx, uint32_t now_ms) {
+    if (!ctx) return;
+    bool want_on = ctx->pump_on && (ctx->fault == PUMP_FAULT_NONE);
+#if !PUMP_RELAY_ENABLED
+    set_relay_seq(ctx, want_on ? RELAY_SEQ_ON : RELAY_SEQ_OFF, now_ms);
+    return;
+#endif
+    if (ctx->relay_seq == RELAY_SEQ_OFF) {
+        if (want_on) set_relay_seq(ctx, RELAY_SEQ_STARTING, now_ms);
+    } else if (ctx->relay_seq == RELAY_SEQ_STARTING) {
+        step_relay_starting(ctx, want_on, now_ms);
+    } else if (ctx->relay_seq == RELAY_SEQ_ON) {
+        if (!want_on) set_relay_seq(ctx, RELAY_SEQ_STOPPING, now_ms);
+    } else {
+        step_relay_stopping(ctx, want_on, now_ms);
+    }
+}
+
+bool pump_ctrl_relays_active(const pump_ctrl_t *ctx) {
+    return ctx && (ctx->relay_seq != RELAY_SEQ_OFF || ctx->ssr_on || ctx->mech_relay_on);
+}
+
+void pump_ctrl_force_off(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms, uint32_t epoch_s) {
+    if (!ctx) return;
+    if (ctx->pump_on) {
+        (void)pump_ctrl_request_stop(ctx, nv, now_ms, epoch_s);
+    }
+    set_relay_seq(ctx, RELAY_SEQ_OFF, now_ms);
+}
+
 void pump_ctrl_poll(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms,
                     bool mqtt_connected, bool epoch_valid, uint32_t epoch_s) {
     if (!ctx) return;
@@ -760,11 +820,10 @@ void pump_ctrl_poll(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms,
     fill_hist_check_midnight_reset(ctx, epoch_valid, epoch_s);
     fill_hist_update(ctx, now_ms, epoch_valid, epoch_s);
     eval_safety_protections(ctx, nv, now_ms, epoch_valid, epoch_s);
-    if (ctx->fault != PUMP_FAULT_NONE) return;
-
-    if (ctx->op_mode == OP_MODE_AUTO) {
+    if (ctx->fault == PUMP_FAULT_NONE && ctx->op_mode == OP_MODE_AUTO) {
         eval_auto_mode(ctx, nv, now_ms, epoch_valid, epoch_s);
     }
+    pump_ctrl_step_relays(ctx, now_ms);
 }
 
 uint32_t pump_ctrl_current_run_s(const pump_ctrl_t *ctx, uint32_t now_ms) {
@@ -783,23 +842,66 @@ uint32_t pump_ctrl_fault_rem_s(const pump_ctrl_t *ctx, uint32_t now_ms,
 }
 
 #ifndef UNIT_TEST_HOST
+static int8_t g_last_ssr_lvl   = -1;
+static int8_t g_last_relay_lvl = -1;
+
+static void write_ssr_pin(bool on) {
+#if PUMP_SSR_ENABLED
+    int8_t next = on ? 1 : 0;
+    if (next == g_last_ssr_lvl) return;
+    g_last_ssr_lvl = next;
+    digitalWrite(PUMP_SSR_PIN, on ? HIGH : LOW);
+#else
+    (void)on;
+#endif
+}
+
+static void write_mech_relay_pin(bool on) {
+#if PUMP_RELAY_ENABLED
+    uint8_t lvl = on ? (PUMP_RELAY_ACTIVE_LOW ? LOW : HIGH)
+                     : (PUMP_RELAY_ACTIVE_LOW ? HIGH : LOW);
+    if (static_cast<int8_t>(lvl) == g_last_relay_lvl) return;
+    g_last_relay_lvl = static_cast<int8_t>(lvl);
+    digitalWrite(PUMP_RELAY_PIN, lvl);
+#else
+    (void)on;
+#endif
+}
+
 void pump_ssr_hw_init(void) {
 #if PUMP_SSR_ENABLED
     digitalWrite(PUMP_SSR_PIN, LOW);
     pinMode(PUMP_SSR_PIN, OUTPUT);
     digitalWrite(PUMP_SSR_PIN, LOW);
+    g_last_ssr_lvl = 0;
+#endif
+#if PUMP_RELAY_ENABLED
+    uint8_t off_lvl = PUMP_RELAY_ACTIVE_LOW ? HIGH : LOW;
+    digitalWrite(PUMP_RELAY_PIN, off_lvl);
+    pinMode(PUMP_RELAY_PIN, OUTPUT);
+    digitalWrite(PUMP_RELAY_PIN, off_lvl);
+    g_last_relay_lvl = static_cast<int8_t>(off_lvl);
 #endif
 }
 
+void pump_hw_write(bool ssr_on, bool mech_on) {
+    // Invariant: SSR must never be energized while mechanical disconnect is open
+    bool safe_ssr = ssr_on && mech_on;
+    if (!safe_ssr) {
+        write_ssr_pin(false);
+        write_mech_relay_pin(mech_on);
+    } else {
+        write_mech_relay_pin(true);
+        write_ssr_pin(true);
+    }
+}
+
+void pump_hw_force_off(void) {
+    write_ssr_pin(false);
+    write_mech_relay_pin(false);
+}
+
 void pump_ssr_hw_write(bool on) {
-#if PUMP_SSR_ENABLED
-    static int8_t last_lvl = -1;
-    int8_t next = on ? 1 : 0;
-    if (next == last_lvl) return;
-    last_lvl = next;
-    digitalWrite(PUMP_SSR_PIN, on ? HIGH : LOW);
-#else
-    (void)on;
-#endif
+    pump_hw_write(on, on);
 }
 #endif

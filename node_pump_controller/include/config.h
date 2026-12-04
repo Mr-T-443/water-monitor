@@ -193,20 +193,30 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
  * 6. HARDWARE PIN MAP (NodeMCU ESP-12F) — COMPILE-TIME CONFLICT VERIFIED
  * ========================================================================== */
 #define PUMP_SSR_ENABLED         1
-#define PUMP_SSR_PIN             5U          // GPIO5  (D1) : DC SSR (HIGH=ON, LOW=OFF, boot-safe)
-#define INA_I2C_SDA_PIN          4U          // GPIO4  (D2) : INA3221 SDA (3.3 V + 4.7k pull-up)
-#define INA_I2C_SCL_PIN          14U         // GPIO14 (D5) : INA3221 SCL (3.3 V + 4.7k pull-up)
-#define BTN_START_PIN            12U         // GPIO12 (D6) : START button (INPUT_PULLUP, active LOW)
-#define BTN_STOP_PIN             13U         // GPIO13 (D7) : STOP  button (INPUT_PULLUP, active LOW)
+#define PUMP_SSR_PIN             5U          // GPIO5  (D1) : 100A DC SSR (active HIGH, 10k pull-down)
+#define PUMP_RELAY_ENABLED       1
+#define PUMP_RELAY_PIN           4U          // GPIO4  (D2) : 30A Mech Relay (active LOW, 10k pull-up)
+#define PUMP_RELAY_ACTIVE_LOW    1           // 1: LOW = ON, HIGH = OFF
+#define PUMP_RELAY_ON_DELAY_MS   2000UL      // Close Mech Relay -> wait 2 s -> energize SSR
+#define PUMP_RELAY_OFF_DELAY_MS  3000UL      // Cut SSR -> wait 3 s -> open Mech Relay
+#define INA_I2C_SDA_PIN          14U         // GPIO14 (D5) : INA3221 SDA (3.3 V + 4.7k pull-up)
+#define INA_I2C_SCL_PIN          12U         // GPIO12 (D6) : INA3221 SCL (3.3 V + 4.7k pull-up)
+#define BTN_START_PIN            13U         // GPIO13 (D7) : START button (INPUT_PULLUP, active LOW)
+#define BTN_STOP_PIN             0U          // GPIO0  (D3) : STOP button (10k boot pull-up, active LOW)
 #define BUZZER_PIN               15U         // GPIO15 (D8) : NMOS buzzer gate (onboard 10k pull-down)
 #define WS2812B_PIN              2U          // GPIO2  (D4) : WS2812B DIN (Hardware UART1 TX FIFO)
 #define STATUS_LED_PIN           16U         // GPIO16 (D0) : NodeMCU aux onboard LED (active LOW)
 
 #ifdef __cplusplus
-static_assert(PUMP_SSR_PIN != INA_I2C_SDA_PIN && PUMP_SSR_PIN != INA_I2C_SCL_PIN &&
+static_assert(PUMP_SSR_PIN != PUMP_RELAY_PIN &&
+              PUMP_SSR_PIN != INA_I2C_SDA_PIN && PUMP_SSR_PIN != INA_I2C_SCL_PIN &&
               PUMP_SSR_PIN != BTN_START_PIN   && PUMP_SSR_PIN != BTN_STOP_PIN &&
               PUMP_SSR_PIN != BUZZER_PIN      && PUMP_SSR_PIN != WS2812B_PIN &&
               PUMP_SSR_PIN != STATUS_LED_PIN, "Pin conflict on PUMP_SSR_PIN");
+static_assert(PUMP_RELAY_PIN != INA_I2C_SDA_PIN && PUMP_RELAY_PIN != INA_I2C_SCL_PIN &&
+              PUMP_RELAY_PIN != BTN_START_PIN   && PUMP_RELAY_PIN != BTN_STOP_PIN &&
+              PUMP_RELAY_PIN != BUZZER_PIN      && PUMP_RELAY_PIN != WS2812B_PIN &&
+              PUMP_RELAY_PIN != STATUS_LED_PIN, "Pin conflict on PUMP_RELAY_PIN");
 static_assert(INA_I2C_SDA_PIN != INA_I2C_SCL_PIN &&
               BTN_START_PIN   != BTN_STOP_PIN    &&
               BUZZER_PIN      != WS2812B_PIN     &&
@@ -215,6 +225,12 @@ static_assert(PUMP_SSR_PIN != 0U && PUMP_SSR_PIN != 1U &&
               PUMP_SSR_PIN != 2U && PUMP_SSR_PIN != 3U &&
               PUMP_SSR_PIN != 15U && PUMP_SSR_PIN != 16U,
               "PUMP_SSR_PIN must be a glitch-free non-strapping GPIO");
+static_assert(PUMP_RELAY_PIN != 0U && PUMP_RELAY_PIN != 1U &&
+              PUMP_RELAY_PIN != 2U && PUMP_RELAY_PIN != 3U &&
+              PUMP_RELAY_PIN != 15U && PUMP_RELAY_PIN != 16U,
+              "PUMP_RELAY_PIN must be a glitch-free non-strapping GPIO");
+static_assert(PUMP_RELAY_ON_DELAY_MS <= 10000UL && PUMP_RELAY_OFF_DELAY_MS <= 10000UL,
+              "Relay sequencing delays out of safe range");
 #endif
 
 /* ============================================================================

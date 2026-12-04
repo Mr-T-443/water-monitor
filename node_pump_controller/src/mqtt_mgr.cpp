@@ -336,7 +336,7 @@ static const char kTelHeadFmt[] PROGMEM =
     "{\"ep\":%lu,\"host\":\"%s.local\",\"ip\":\"%u.%u.%u.%u\","
     "\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"rssi\":%ld,\"ch\":%u,\"gw_ms\":%s,\"up\":%lu,\"rbt\":%lu,"
     "\"mem\":[%lu,%lu],\"frag\":%u,\"rst\":%u,\"mode\":\"%s\",\"adc\":%u,\"lvl\":%s,\"stk\":[%u,%u],\"src\":\"%s\","
-    "\"seq\":%lu,\"pump\":%u,\"reason\":\"%s\",\"run_s\":%lu,\"fault\":\"%s\","
+    "\"seq\":%lu,\"pump\":%u,\"ssr\":%u,\"rly\":%u,\"rseq\":\"%s\",\"reason\":\"%s\",\"run_s\":%lu,\"fault\":\"%s\","
     "\"flt_rem\":%lu,\"flt_cnt\":%lu,\"sched_day\":%lu,\"sched_mask\":%u,\"rec\":%u,"
     "\"espnow\":\"%s\",\"en_ack\":%u,\"en_rtt\":%s,\"en_ok\":%lu,\"en_fail\":%lu,"
     "\"en_ign\":%lu,\"en_bad\":%lu,\"mrx\":%lu,\"erx\":%lu,\"dup\":%lu,"
@@ -448,6 +448,9 @@ size_t mqtt_format_telemetry_jsonl(char *buf, size_t cap, const mqtt_mgr_t *ctx,
                        lvl_source_name(p->active_src),
                        (unsigned long)p->last_seq,
                        (unsigned)(p->pump_on),
+                       (unsigned)(p->ssr_on),
+                       (unsigned)(p->mech_relay_on),
+                       relay_seq_name(p->relay_seq),
                        pump_run_reason_name(p->run_reason),
                        (unsigned long)run_s,
                        pump_fault_name(p->fault),

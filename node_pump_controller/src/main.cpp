@@ -36,9 +36,10 @@ static uint32_t g_last_ep_ms     = 0UL;
 static uint32_t g_cached_ep_s    = 0UL;
 static bool     g_cached_ep_ok   = false;
 static bool     g_ep_poll_primed = false;
+static bool     g_reboot_pending = false;
 
-static bool should_auto_reboot(uint64_t uptime_ms, bool ota_busy, bool pump_on) {
-    if (ota_busy || pump_on) return false;
+static bool should_auto_reboot(uint64_t uptime_ms, bool ota_busy, bool relays_active) {
+    if (ota_busy || relays_active) return false;
     if (input_mgr_hold_kind(&g_input) != HOLD_NONE) return false;
     if (g_mqtt_mgr.evt_outbox.count > 0U || g_mqtt_mgr.fill_hist_pub_pending) return false;
     return (uptime_ms / 1000ULL) >= static_cast<uint64_t>(ESP_REBOOT_UPTIME_S);
@@ -46,7 +47,7 @@ static bool should_auto_reboot(uint64_t uptime_ms, bool ota_busy, bool pump_on) 
 
 static void perform_safe_restart(void) {
     ESP.wdtFeed();
-    pump_ssr_hw_write(false);
+    pump_hw_force_off();
     (void)nv_store_commit(&g_nv);
     mqtt_mgr_shutdown(&g_mqtt_mgr);
     ESP.restart();
@@ -54,11 +55,11 @@ static void perform_safe_restart(void) {
 
 static void on_ota_safety_stop(void *arg) {
     (void)arg;
-    pump_ssr_hw_write(false);
+    pump_hw_force_off();
     uint32_t now_ms = millis();
     uint32_t ep = g_cached_ep_ok ? g_cached_ep_s : 0UL;
-    (void)pump_ctrl_request_stop(&g_pump, &g_nv, now_ms, ep);
-    pump_ssr_hw_write(false);
+    pump_ctrl_force_off(&g_pump, &g_nv, now_ms, ep);
+    pump_hw_force_off();
     (void)nv_store_commit(&g_nv);
     buzzer_init(&g_buzzer, now_ms);
     buzzer_poll(&g_buzzer, now_ms, false);
@@ -110,15 +111,17 @@ static void handle_local_inputs(uint32_t now_ms) {
 }
 
 static void handle_remote_cmd(pump_cmd_t cmd, uint32_t now_ms) {
+    uint32_t ep = g_cached_ep_ok ? g_cached_ep_s : 0UL;
     if (cmd == PUMP_CMD_REBOOT) {
-        perform_safe_restart();
+        // Non-blocking: cuts SSR immediately and waits for 3 s mech-relay cooldown before restart
+        (void)pump_ctrl_request_stop(&g_pump, &g_nv, now_ms, ep);
+        g_reboot_pending = true;
         return;
     }
     if (cmd == PUMP_CMD_FILL_HISTORY) {
         mqtt_mgr_request_fill_history(&g_mqtt_mgr);
         return;
     }
-    uint32_t ep = g_cached_ep_ok ? g_cached_ep_s : 0UL;
     if (cmd == PUMP_CMD_START) {
         bool ok = pump_ctrl_request_start(&g_pump, &g_nv, true, now_ms, ep);
         feedback_action(ok, { 0U, 255U, 60U }, now_ms);
@@ -169,6 +172,31 @@ void setup(void) {
     ESP.wdtEnable(ESP_WDT_TIMEOUT_MS);
 }
 
+static void poll_feedback_and_reboot(uint32_t now_ms, bool wifi_ok, bool ota_busy) {
+    bool fault_active = (g_pump.fault != PUMP_FAULT_NONE);
+    buzzer_poll(&g_buzzer, now_ms, fault_active);
+
+    led_view_t view{};
+    view.lvl_valid    = g_pump.lvl_valid;
+    view.level        = g_pump.level;
+    view.pump_on      = g_pump.pump_on || g_pump.ssr_on;
+    view.fault_active = fault_active;
+    view.ota_busy     = ota_busy;
+    view.op_mode      = g_pump.op_mode;
+    view.hold_kind    = input_mgr_hold_kind(&g_input);
+    view.hold_pct     = g_input.hold_pct;
+    led_strip_poll(&g_strip, &view, now_ms);
+
+    bool rx_pulse = pump_ctrl_consume_rx_pulse(&g_pump);
+    status_led_poll(&g_led, now_ms, wifi_ok, ota_busy, rx_pulse);
+
+    bool relays_active = pump_ctrl_relays_active(&g_pump);
+    if ((g_reboot_pending && !ota_busy && !relays_active) ||
+        should_auto_reboot(g_uptime_ms, ota_busy, relays_active)) {
+        perform_safe_restart();
+    }
+}
+
 void loop(void) {
     ESP.wdtFeed();
 
@@ -211,34 +239,15 @@ void loop(void) {
     }
     handle_remote_cmd(mqtt_mgr_consume_cmd(&g_mqtt_mgr), now_ms);
 
-    // 3. Deterministic safety & pump control evaluation + immediate SSR write
+    // 3. Deterministic safety, pump control & non-blocking dual-relay sequencing
     bool mqtt_ok = wifi_ok && mqtt_mgr_is_connected(&g_mqtt_mgr);
     pump_ctrl_poll(&g_pump, &g_nv, now_ms, mqtt_ok, g_cached_ep_ok, g_cached_ep_s);
-    pump_ssr_hw_write(g_pump.pump_on);
+    pump_hw_write(g_pump.ssr_on, g_pump.mech_relay_on);
     drain_pump_events(now_ms);
     if (pump_ctrl_consume_fill_hist_dirty(&g_pump)) {
         mqtt_mgr_request_fill_history(&g_mqtt_mgr);
     }
 
     // 4. Audible & visual feedback (isolated from pump control)
-    bool fault_active = (g_pump.fault != PUMP_FAULT_NONE);
-    buzzer_poll(&g_buzzer, now_ms, fault_active);
-
-    led_view_t view{};
-    view.lvl_valid    = g_pump.lvl_valid;
-    view.level        = g_pump.level;
-    view.pump_on      = g_pump.pump_on;
-    view.fault_active = fault_active;
-    view.ota_busy     = ota_busy;
-    view.op_mode      = g_pump.op_mode;
-    view.hold_kind    = input_mgr_hold_kind(&g_input);
-    view.hold_pct     = g_input.hold_pct;
-    led_strip_poll(&g_strip, &view, now_ms);
-
-    bool rx_pulse = pump_ctrl_consume_rx_pulse(&g_pump);
-    status_led_poll(&g_led, now_ms, wifi_ok, ota_busy, rx_pulse);
-
-    if (should_auto_reboot(g_uptime_ms, ota_busy, g_pump.pump_on)) {
-        perform_safe_restart();
-    }
+    poll_feedback_and_reboot(now_ms, wifi_ok, ota_busy);
 }

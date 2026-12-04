@@ -28,6 +28,13 @@ typedef enum : uint8_t {
 } pump_run_reason_t;
 
 typedef enum : uint8_t {
+    RELAY_SEQ_OFF      = 0,  // Mech Relay OFF (HIGH), SSR OFF (LOW)
+    RELAY_SEQ_STARTING = 1,  // Mech Relay ON  (LOW),  SSR OFF (LOW) -> 2 s settle
+    RELAY_SEQ_ON       = 2,  // Mech Relay ON  (LOW),  SSR ON  (HIGH)
+    RELAY_SEQ_STOPPING = 3   // Mech Relay ON  (LOW),  SSR OFF (LOW) -> 3 s cooldown
+} relay_seq_state_t;
+
+typedef enum : uint8_t {
     PUMP_EVT_NONE             = 0,
     PUMP_EVT_START_AUTO       = 1,
     PUMP_EVT_START_SCHEDULE   = 2,
@@ -114,6 +121,10 @@ typedef struct {
     // Operating mode & pump execution state
     op_mode_t         op_mode;
     bool              pump_on;
+    relay_seq_state_t relay_seq;
+    uint32_t          relay_seq_since_ms;
+    bool              mech_relay_on;
+    bool              ssr_on;
     pump_run_reason_t run_reason;
     uint32_t          pump_on_since_ms;
     uint32_t          last_run_s;
@@ -147,6 +158,7 @@ const char *lvl_source_name(lvl_source_t src);
 const char *pump_fault_name(pump_fault_t fault);
 const char *pump_run_reason_name(pump_run_reason_t reason);
 const char *pump_event_name(pump_event_t evt);
+const char *relay_seq_name(relay_seq_state_t seq);
 
 void         pump_ctrl_init(pump_ctrl_t *ctx, nv_store_t *nv, op_mode_t initial_mode,
                             uint32_t now_ms);
@@ -165,9 +177,13 @@ bool         pump_ctrl_request_start(pump_ctrl_t *ctx, nv_store_t *nv, bool from
 bool         pump_ctrl_request_stop(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms,
                                     uint32_t epoch_s);
 bool         pump_ctrl_ack_fault(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms);
+void         pump_ctrl_force_off(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms,
+                                 uint32_t epoch_s);
 
 void         pump_ctrl_poll(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms,
                             bool mqtt_connected, bool epoch_valid, uint32_t epoch_s);
+void         pump_ctrl_step_relays(pump_ctrl_t *ctx, uint32_t now_ms);
+bool         pump_ctrl_relays_active(const pump_ctrl_t *ctx);
 
 bool         pump_ctrl_consume_rx_pulse(pump_ctrl_t *ctx);
 bool         pump_ctrl_consume_fill_hist_dirty(pump_ctrl_t *ctx);
@@ -183,7 +199,9 @@ uint8_t      pump_ctrl_sched_due_mask(uint32_t sec_of_day);
 
 #ifndef UNIT_TEST_HOST
 void pump_ssr_hw_init(void);
-void pump_ssr_hw_write(bool on);
+void pump_ssr_hw_write(bool on); // Legacy single-arg wrapper -> forces mech_relay = on
+void pump_hw_write(bool ssr_on, bool mech_on);
+void pump_hw_force_off(void);
 #endif
 
 #endif /* PUMP_CTRL_H */
