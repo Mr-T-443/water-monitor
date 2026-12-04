@@ -3,6 +3,11 @@
 
 #ifndef UNIT_TEST_HOST
 #include <Arduino.h>
+#include <pgmspace.h>
+#else
+#define PROGMEM
+#define pgm_read_word(addr) (*(const uint16_t *)(addr))
+#define pgm_read_byte(addr) (*(const uint8_t *)(addr))
 #endif
 
 typedef struct {
@@ -10,12 +15,12 @@ typedef struct {
     uint8_t  on;
 } buz_step_t;
 
-static const buz_step_t kPatHoldTick[] = { { 35U, 1U } };
-static const buz_step_t kPatModeChg[]  = { { 60U, 1U } };
-static const buz_step_t kPatActionOk[] = { { 90U, 1U }, { 65U, 0U }, { 140U, 1U } };
-static const buz_step_t kPatReject[]   = { { 280U, 1U } };
-static const buz_step_t kPatRemind[]   = { { 120U, 1U }, { 100U, 0U }, { 120U, 1U } };
-static const buz_step_t kPatAlarm[]    = {
+static const buz_step_t kPatHoldTick[] PROGMEM = { { 35U, 1U } };
+static const buz_step_t kPatModeChg[]  PROGMEM = { { 60U, 1U } };
+static const buz_step_t kPatActionOk[] PROGMEM = { { 90U, 1U }, { 65U, 0U }, { 140U, 1U } };
+static const buz_step_t kPatReject[]   PROGMEM = { { 280U, 1U } };
+static const buz_step_t kPatRemind[]   PROGMEM = { { 120U, 1U }, { 100U, 0U }, { 120U, 1U } };
+static const buz_step_t kPatAlarm[]    PROGMEM = {
     { 220U, 1U }, { 110U, 0U }, { 220U, 1U }, { 110U, 0U },
     { 220U, 1U }, { 110U, 0U }, { 320U, 1U }
 };
@@ -70,7 +75,8 @@ bool buzzer_step(buzzer_t *ctx, uint32_t now_ms, bool fault_active) {
         return false;
     }
 
-    if (elapsed_ms_safe(now_ms, ctx->step_since_ms) >= seq[ctx->step_idx].dur_ms) {
+    uint16_t step_dur = pgm_read_word(&seq[ctx->step_idx].dur_ms);
+    if (elapsed_ms_safe(now_ms, ctx->step_since_ms) >= step_dur) {
         ctx->step_idx++;
         ctx->step_since_ms = now_ms;
         if (ctx->step_idx >= len) {
@@ -80,7 +86,7 @@ bool buzzer_step(buzzer_t *ctx, uint32_t now_ms, bool fault_active) {
         }
     }
 
-    ctx->output_on = (seq[ctx->step_idx].on != 0U);
+    ctx->output_on = (pgm_read_byte(&seq[ctx->step_idx].on) != 0U);
     return ctx->output_on;
 }
 

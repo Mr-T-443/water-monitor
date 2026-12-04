@@ -16,6 +16,8 @@ extern "C" {
 #define PROGMEM
 #define PSTR(s) (s)
 #define snprintf_P snprintf
+#define strncmp_P strncmp
+#define strlen_P strlen
 #endif
 
 static_assert((MQTT_TEL_OUTBOX_SLOTS & (MQTT_TEL_OUTBOX_SLOTS - 1U)) == 0U,
@@ -79,16 +81,20 @@ static const char *skip_json_ws(const char *p) {
     return p;
 }
 
-static const char *skip_json_string(const char *p) {
+static const char *skip_json_string(const char *p, bool *closed_out) {
     p++;
     while (*p != '\0') {
         if (*p == '\\' && p[1] != '\0') {
             p += 2;
             continue;
         }
-        if (*p == '"') return p + 1;
+        if (*p == '"') {
+            if (closed_out) *closed_out = true;
+            return p + 1;
+        }
         p++;
     }
+    if (closed_out) *closed_out = false;
     return p;
 }
 
@@ -97,26 +103,35 @@ static void step_json_depth(char ch, int *depth) {
     else if ((ch == '}' || ch == ']') && *depth > 0) (*depth)--;
 }
 
-static const char *match_top_key(const char *p, int depth, const char *key, size_t klen) {
-    if (depth != 1 || strncmp(p, key, klen) != 0) return nullptr;
+static void update_expect_key(char ch, int depth, bool *expect_key) {
+    if (depth != 1) return;
+    if (ch == '{' || ch == ',') *expect_key = true;
+    else if (ch == ':') *expect_key = false;
+}
+
+static const char *match_top_key_P(const char *p, int depth, bool expect_key,
+                                   const char *key_p, size_t klen) {
+    if (depth != 1 || !expect_key || strncmp_P(p, key_p, klen) != 0) return nullptr;
     const char *after = skip_json_ws(p + klen);
     return (*after == ':') ? skip_json_ws(after + 1U) : nullptr;
 }
 
-static const char *find_top_level_key_val(const char *json, const char *key) {
+static const char *find_top_level_key_val_P(const char *json, const char *key_p) {
     const char *p = skip_json_ws(json);
     if (*p != '{') return nullptr;
-    size_t klen = strlen(key);
+    size_t klen = strlen_P(key_p);
     int depth = 0;
+    bool expect_key = false;
 
     while (*p != '\0') {
         if (*p == '"') {
-            const char *val = match_top_key(p, depth, key, klen);
+            const char *val = match_top_key_P(p, depth, expect_key, key_p, klen);
             if (val) return val;
-            p = skip_json_string(p);
+            p = skip_json_string(p, nullptr);
             continue;
         }
         step_json_depth(*p, &depth);
+        update_expect_key(*p, depth, &expect_key);
         p++;
     }
     return nullptr;
@@ -127,22 +142,48 @@ static bool has_json_delim(const char *p) {
     return *p == ',' || *p == '}';
 }
 
+static size_t trim_json_tail(const char *buf, size_t len) {
+    while (len > 0U && (buf[len - 1U] == ' ' || buf[len - 1U] == '\t' ||
+                        buf[len - 1U] == '\r' || buf[len - 1U] == '\n')) {
+        len--;
+    }
+    return len;
+}
+
+static bool json_brace_balance_step(char ch, int *depth, bool at_end) {
+    if (ch == '{' || ch == '[') {
+        (*depth)++;
+        return true;
+    }
+    if (ch == '}' || ch == ']') {
+        if (*depth <= 0) return false;
+        (*depth)--;
+        return (*depth > 0) || (at_end && ch == '}');
+    }
+    return true;
+}
+
 static bool json_object_closed(const char *buf, size_t len) {
     if (memchr(buf, '\0', len) != nullptr) return false;
     const char *p = skip_json_ws(buf);
-    if (*p != '{') return false;
-    size_t end = len;
-    while (end > 0U && (buf[end - 1U] == ' ' || buf[end - 1U] == '\t' ||
-                        buf[end - 1U] == '\r' || buf[end - 1U] == '\n')) {
-        end--;
+    const char *end = buf + trim_json_tail(buf, len);
+    if (p + 1 >= end || *p != '{') return false;
+    int depth = 0;
+    while (p < end) {
+        if (*p == '"') {
+            bool closed = false;
+            p = skip_json_string(p, &closed);
+            if (!closed || p > end) return false;
+            continue;
+        }
+        if (!json_brace_balance_step(*p, &depth, (p + 1) == end)) return false;
+        p++;
     }
-    return end >= 2U && buf[end - 1U] == '}';
+    return depth == 0;
 }
 
-static bool parse_u32_field(const char *json, const char *key, uint32_t *out) {
-    const char *p = find_top_level_key_val(json, key);
+static bool parse_u32_at(const char *p, uint32_t *out) {
     if (!p || *p < '0' || *p > '9') return false;
-
     uint32_t acc = 0U;
     uint8_t digits = 0U;
     while (*p >= '0' && *p <= '9') {
@@ -155,17 +196,21 @@ static bool parse_u32_field(const char *json, const char *key, uint32_t *out) {
     return true;
 }
 
-static bool parse_opt_lvl_field(const char *json, const char *key,
-                                bool *has_out, uint8_t *lvl_out, bool *seen_out) {
-    const char *p = find_top_level_key_val(json, key);
+static bool parse_u32_field_P(const char *json, const char *key_p, uint32_t *out) {
+    return parse_u32_at(find_top_level_key_val_P(json, key_p), out);
+}
+
+static bool parse_opt_lvl_field_P(const char *json, const char *key_p,
+                                  bool *has_out, uint8_t *lvl_out, bool *seen_out) {
+    const char *p = find_top_level_key_val_P(json, key_p);
     if (!p) return true;
     if (seen_out) *seen_out = true;
-    if (strncmp(p, "null", 4U) == 0 && has_json_delim(p + 4U)) {
+    if (strncmp_P(p, PSTR("null"), 4U) == 0 && has_json_delim(p + 4U)) {
         *has_out = false;
         return true;
     }
     uint32_t v = 0UL;
-    if (!parse_u32_field(json, key, &v) || v > 5UL) return false;
+    if (!parse_u32_at(p, &v) || v > 5UL) return false;
     *has_out = true;
     *lvl_out = static_cast<uint8_t>(v);
     return true;
@@ -173,12 +218,12 @@ static bool parse_opt_lvl_field(const char *json, const char *key,
 
 static bool parse_watlvl_lvl_fields(const char *p, watlvl_rx_t *tmp) {
     bool seen_wlvl = false, seen_lvl = false, seen_ulvl = false;
-    if (!parse_opt_lvl_field(p, "\"wlvl\"", &tmp->has_wlvl, &tmp->wlvl, &seen_wlvl)) return false;
+    if (!parse_opt_lvl_field_P(p, PSTR("\"wlvl\""), &tmp->has_wlvl, &tmp->wlvl, &seen_wlvl)) return false;
     if (!seen_wlvl &&
-        !parse_opt_lvl_field(p, "\"lvl\"", &tmp->has_wlvl, &tmp->wlvl, &seen_lvl)) {
+        !parse_opt_lvl_field_P(p, PSTR("\"lvl\""), &tmp->has_wlvl, &tmp->wlvl, &seen_lvl)) {
         return false;
     }
-    if (!parse_opt_lvl_field(p, "\"ulvl\"", &tmp->has_ulvl, &tmp->ulvl, &seen_ulvl)) return false;
+    if (!parse_opt_lvl_field_P(p, PSTR("\"ulvl\""), &tmp->has_ulvl, &tmp->ulvl, &seen_ulvl)) return false;
     return seen_wlvl || seen_lvl || seen_ulvl;
 }
 
@@ -194,8 +239,8 @@ bool mqtt_parse_watlvl_frame(const uint8_t *data, size_t len, watlvl_rx_t *out) 
     watlvl_rx_t tmp{};
     if (!parse_watlvl_lvl_fields(p, &tmp)) return false;
 
-    (void)parse_u32_field(p, "\"seq\"", &tmp.seq);
-    (void)parse_u32_field(p, "\"ep\"", &tmp.epoch_s);
+    (void)parse_u32_field_P(p, PSTR("\"seq\""), &tmp.seq);
+    (void)parse_u32_field_P(p, PSTR("\"ep\""), &tmp.epoch_s);
     *out = tmp;
     return true;
 }
@@ -233,7 +278,7 @@ bool mqtt_parse_mac_payload(const uint8_t *data, size_t len, uint8_t mac_out[6])
     buf[len] = '\0';
     if (!json_object_closed(buf, len)) return false;
 
-    const char *mac_val = find_top_level_key_val(buf, "\"mac\"");
+    const char *mac_val = find_top_level_key_val_P(buf, PSTR("\"mac\""));
     char raw_mac[20];
     const char *after = nullptr;
     if (!extract_json_str(mac_val, raw_mac, sizeof(raw_mac), &after)) return false;
@@ -241,22 +286,22 @@ bool mqtt_parse_mac_payload(const uint8_t *data, size_t len, uint8_t mac_out[6])
     return espnow_parse_mac_str(raw_mac, mac_out);
 }
 
-static bool match_exact_str(const char *p, const char *lit, size_t len) {
-    return strncmp(p, lit, len) == 0 && has_json_delim(p + len);
+static bool match_exact_str_P(const char *p, const char *lit_p, size_t len) {
+    return strncmp_P(p, lit_p, len) == 0 && has_json_delim(p + len);
 }
 
 // Mode selection is strictly hardware ADC switch; MQTT may start, stop, reboot, or request fill logs.
 static pump_cmd_t match_cmd_token(const char *p) {
     if (!p) return PUMP_CMD_NONE;
-    if (match_exact_str(p, "\"re" "boot\"", 8U)) return PUMP_CMD_REBOOT;
-    if (match_exact_str(p, "\"pump_on\"", 9U) || match_exact_str(p, "\"start\"", 7U)) {
+    if (match_exact_str_P(p, PSTR("\"re" "boot\""), 8U)) return PUMP_CMD_REBOOT;
+    if (match_exact_str_P(p, PSTR("\"pump_on\""), 9U) || match_exact_str_P(p, PSTR("\"start\""), 7U)) {
         return PUMP_CMD_START;
     }
-    if (match_exact_str(p, "\"pump_off\"", 10U) || match_exact_str(p, "\"stop\"", 6U)) {
+    if (match_exact_str_P(p, PSTR("\"pump_off\""), 10U) || match_exact_str_P(p, PSTR("\"stop\""), 6U)) {
         return PUMP_CMD_STOP;
     }
-    if (match_exact_str(p, "\"fill_history\"", 14U) ||
-        match_exact_str(p, "\"get_fill_history\"", 18U)) {
+    if (match_exact_str_P(p, PSTR("\"fill_history\""), 14U) ||
+        match_exact_str_P(p, PSTR("\"get_fill_history\""), 18U)) {
         return PUMP_CMD_FILL_HISTORY;
     }
     return PUMP_CMD_NONE;
@@ -268,7 +313,7 @@ pump_cmd_t mqtt_parse_cmd_payload(const uint8_t *data, size_t len) {
     memcpy(buf, data, len);
     buf[len] = '\0';
     if (!json_object_closed(buf, len)) return PUMP_CMD_NONE;
-    return match_cmd_token(find_top_level_key_val(buf, "\"cmd\""));
+    return match_cmd_token(find_top_level_key_val_P(buf, PSTR("\"cmd\"")));
 }
 
 /* ============================================================================
@@ -354,7 +399,7 @@ static const char kTelHeadFmt[] PROGMEM =
     "\"flt_rem\":%lu,\"flt_cnt\":%lu,\"sched_day\":%lu,\"sched_mask\":%u,\"rec\":%u,"
     "\"espnow\":\"%s\",\"en_ack\":%u,\"en_rtt\":%s,\"en_ok\":%lu,\"en_fail\":%lu,"
     "\"en_ign\":%lu,\"en_bad\":%lu,\"mrx\":%lu,\"erx\":%lu,\"dup\":%lu,"
-    "\"stale\":%lu,\"pok\":%lu,\"drop\":%lu,\"ina\":%s}\n";
+    "\"stale\":%lu,\"pok\":%lu,\"drop\":%lu,\"ina\":";
 
 static void fmt_opt_0p1ms(char *dst, size_t cap, bool valid, uint16_t tenths) {
     if (!valid || append_fixed_dec(dst, cap, static_cast<int32_t>(tenths), 10UL, 1U) == 0U) {
@@ -366,7 +411,6 @@ typedef struct {
     char           lvl_str[8];
     char           gw_str[10];
     char           en_rtt_str[10];
-    char           ina_str[220];
     uint32_t       used_ram;
     uint32_t       rem_rbt;
     uint32_t       ep_out;
@@ -407,9 +451,6 @@ static void resolve_tel_fields(const pump_tel_snap_t *snap, tel_fmt_vals_t *v) {
     } else {
         (void)format_null_str(v->lvl_str, sizeof(v->lvl_str));
     }
-    if (format_ina_block(v->ina_str, sizeof(v->ina_str), snap->ina) == 0U) {
-        (void)format_null_str(v->ina_str, sizeof(v->ina_str));
-    }
 }
 
 static void resolve_pump_en_diag(const pump_tel_snap_t *snap, uint32_t *en_ok,
@@ -424,13 +465,23 @@ static void resolve_pump_en_diag(const pump_tel_snap_t *snap, uint32_t *en_ok,
     *en_ok = 0UL; *en_fail = 0UL; *en_bad = 0UL; *ch = snap->ch;
 }
 
+static size_t append_ina_tail(char *buf, size_t cap, size_t off, const ina3221_mgr_t *ina) {
+    if (off + 3U >= cap) return 0U;
+    size_t ina_len = format_ina_block(buf + off, cap - off - 2U, ina);
+    if (ina_len == 0U) ina_len = format_null_str(buf + off, cap - off - 2U);
+    if (ina_len == 0U) return 0U;
+    off += ina_len;
+    buf[off++] = '}';
+    buf[off++] = '\n';
+    buf[off] = '\0';
+    return off;
+}
+
 size_t mqtt_format_telemetry_jsonl(char *buf, size_t cap, const mqtt_mgr_t *ctx,
                                    const pump_tel_snap_t *snap) {
     if (!buf || cap == 0U || !ctx || !snap || !snap->pump) return 0U;
 
-    // Static staging minimizes cont-stack peak depth inside main loop
-    static tel_fmt_vals_t v;
-    memset(&v, 0, sizeof(v));
+    tel_fmt_vals_t v{};
     const pump_ctrl_t *p = snap->pump;
     resolve_tel_fields(snap, &v);
 
@@ -485,9 +536,9 @@ size_t mqtt_format_telemetry_jsonl(char *buf, size_t cap, const mqtt_mgr_t *ctx,
                        (unsigned long)p->dup_drops,
                        (unsigned long)p->stale_drops,
                        (unsigned long)ctx->tel_outbox.published,
-                       (unsigned long)ctx->tel_outbox.dropped,
-                       v.ina_str);
-    return (n > 0 && static_cast<size_t>(n) < cap) ? static_cast<size_t>(n) : 0U;
+                       (unsigned long)ctx->tel_outbox.dropped);
+    if (n <= 0) return 0U;
+    return append_ina_tail(buf, cap, static_cast<size_t>(n), snap->ina);
 }
 
 static const char kEvtFmt[] PROGMEM =
@@ -563,9 +614,11 @@ static int format_single_fill_entry(char *dst, size_t rem, bool comma,
 }
 
 static size_t append_fill_log_entries(char *buf, size_t cap, size_t off,
-                                      const pump_fill_log_entry_t *logs, uint8_t n_logs) {
+                                      const pump_fill_hist_t *h, uint8_t n_logs) {
+    uint8_t oldest = (h->count < PUMP_FILL_LOG_CAP) ? 0U : h->head_idx;
     for (uint8_t i = 0U; i < n_logs; i++) {
-        int m = format_single_fill_entry(buf + off, cap - off, (i > 0U), &logs[i]);
+        uint8_t idx = static_cast<uint8_t>((static_cast<unsigned>(oldest) + i) & (PUMP_FILL_LOG_CAP - 1U));
+        int m = format_single_fill_entry(buf + off, cap - off, (i > 0U), &h->entries[idx]);
         if (m <= 0 || off + static_cast<size_t>(m) + 4U >= cap) return 0U;
         off += static_cast<size_t>(m);
     }
@@ -586,8 +639,8 @@ size_t mqtt_format_fill_history_jsonl(char *buf, size_t cap, const pump_ctrl_t *
     char active_buf[72];
     format_active_fill_json(active_buf, sizeof(active_buf), pump, now_ms);
 
-    static pump_fill_log_entry_t logs[PUMP_FILL_LOG_CAP];
-    uint8_t n_logs = pump_ctrl_get_fill_logs(pump, logs, PUMP_FILL_LOG_CAP);
+    uint8_t n_logs = (pump->fill_hist.count <= PUMP_FILL_LOG_CAP)
+        ? pump->fill_hist.count : PUMP_FILL_LOG_CAP;
 
     int pos = snprintf_P(buf, cap,
                          PSTR("{\"ep\":%lu,\"day\":%lu,\"cnt\":%u,\"tot\":%u,\"lck\":%u,\"max\":%u,"
@@ -598,7 +651,7 @@ size_t mqtt_format_fill_history_jsonl(char *buf, size_t cap, const pump_ctrl_t *
                          (unsigned)PUMP_FILL_LOG_CAP, active_buf);
     if (pos <= 0 || static_cast<size_t>(pos) + 4U >= cap) return 0U;
 
-    size_t off = append_fill_log_entries(buf, cap, static_cast<size_t>(pos), logs, n_logs);
+    size_t off = append_fill_log_entries(buf, cap, static_cast<size_t>(pos), &pump->fill_hist, n_logs);
     if (off == 0U) return 0U;
     buf[off++] = ']';
     buf[off++] = '}';
@@ -752,6 +805,7 @@ static void mqtt_handle_failover(mqtt_mgr_t *ctx, uint32_t now_ms) {
     uint8_t next_idx = mqtt_next_broker_idx(ctx->broker_idx);
     ctx->broker_idx = next_idx;
     ctx->connect_failures++;
+    ctx->dns_req_id++;
     ctx->state_since_ms = now_ms;
     ctx->sub_watlvl_ok = false;
     ctx->sub_cmd_ok = false;
@@ -824,9 +878,10 @@ static void on_mqtt_message(const espMqttClientTypes::MessageProperties &props,
 }
 
 static void on_dns_resolved(const char *name, const ip_addr_t *ipaddr, void *arg) {
-    mqtt_mgr_t *ctx = static_cast<mqtt_mgr_t *>(arg);
-    if (!ctx || ctx->state != MQTT_ST_RESOLVING || !name) return;
-    if (strcmp(name, mqtt_broker_host(ctx->broker_idx)) != 0) return;
+    (void)name;
+    mqtt_mgr_t *ctx = g_mqtt_ctx;
+    if (!ctx || ctx->state != MQTT_ST_RESOLVING) return;
+    if (reinterpret_cast<uintptr_t>(arg) != static_cast<uintptr_t>(ctx->dns_req_id)) return;
     if (ipaddr && !ip_addr_isany(ipaddr) && IP_IS_V4(ipaddr)) {
         ctx->resolved_ipv4 = ip4_addr_get_u32(ip_2_ip4(ipaddr));
         ctx->dns_ok = true;
@@ -872,7 +927,9 @@ static void mqtt_start_broker_attempt(mqtt_mgr_t *ctx, uint32_t now_ms) {
 
     ip_addr_t cached_ip;
     ip_addr_set_zero(&cached_ip);
-    err_t err = dns_gethostbyname(host, &cached_ip, on_dns_resolved, ctx);
+    uint32_t req_id = ++ctx->dns_req_id;
+    err_t err = dns_gethostbyname(host, &cached_ip, on_dns_resolved,
+                                  reinterpret_cast<void *>(static_cast<uintptr_t>(req_id)));
     if (err == ERR_OK && IP_IS_V4(&cached_ip) && !ip_addr_isany(&cached_ip)) {
         mqtt_begin_tcp_connect(ctx, now_ms, ip4_addr_get_u32(ip_2_ip4(&cached_ip)));
         return;
@@ -1104,6 +1161,7 @@ void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, uint64_t uptime_ms,
     mqtt_configure_once(ctx, pump);
 
     if (!wifi_connected) {
+        if (ctx->state == MQTT_ST_RESOLVING) ctx->dns_req_id++;
         ctx->state = MQTT_ST_IDLE;
         ctx->broker_idx = 0U;
         ctx->backoff_ms = MQTT_RECONNECT_MIN_MS;
@@ -1121,6 +1179,7 @@ void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, uint64_t uptime_ms,
 
 void mqtt_mgr_shutdown(mqtt_mgr_t *ctx) {
     if (!ctx || !g_mqtt_configured) return;
+    ctx->dns_req_id++;
     ctx->state = MQTT_ST_IDLE;
     ctx->sub_watlvl_ok = false;
     ctx->sub_cmd_ok = false;

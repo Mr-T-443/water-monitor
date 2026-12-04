@@ -134,6 +134,7 @@ static_assert(sizeof(icmp_echo_pkt_t) == sizeof(struct icmp_echo_hdr) + 4U,
               "ICMP ping packet must match header + 4-byte payload");
 
 static void ping_send_gateway(wifi_mgr_t *ctx, uint32_t now_ms) {
+    ctx->last_ping_ms = now_ms;
     uint32_t gw_u32 = static_cast<uint32_t>(WiFi.gatewayIP());
     if (gw_u32 == 0UL || !ping_ensure_pcb(ctx)) return;
 
@@ -156,7 +157,6 @@ static void ping_send_gateway(wifi_mgr_t *ctx, uint32_t now_ms) {
 
     ctx->ping_tx_ms = now_ms;
     ctx->ping_tx_us = micros();
-    ctx->last_ping_ms = now_ms;
     __asm__ __volatile__("" ::: "memory");
     ctx->ping_inflight = true;
     ctx->gw_ping_tx++;
@@ -211,6 +211,7 @@ static void wifi_on_connected(wifi_mgr_t *ctx, uint32_t now_ms) {
 static void wifi_on_disconnected(wifi_mgr_t *ctx, uint32_t now_ms, bool advance_backoff) {
     WiFi.persistent(false);
     WiFi.disconnect(false, false);
+    sntp_stop();
     ping_close_pcb(ctx);
     if (ctx->mdns_active) {
         MDNS.end();
@@ -277,7 +278,8 @@ void wifi_mgr_poll(wifi_mgr_t *ctx, uint32_t now_ms, bool ota_busy) {
     }
 
     if (ctx->state == WIFI_ST_CONNECTING) {
-        bool fast_fail = (st == WL_CONNECT_FAILED || st == WL_NO_SSID_AVAIL);
+        bool fast_fail = (st == WL_CONNECT_FAILED || st == WL_NO_SSID_AVAIL ||
+                          st == WL_WRONG_PASSWORD);
         if (fast_fail || elapsed_ms_safe(now_ms, ctx->state_since_ms) >= WIFI_CONNECT_TIMEOUT_MS) {
             wifi_on_disconnected(ctx, now_ms, true);
         }

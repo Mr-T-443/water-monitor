@@ -114,8 +114,8 @@ static const uint8_t kInaAddrs[4] = { 0x40U, 0x41U, 0x42U, 0x43U };
 
 static void i2c_bus_recover(void) {
     pinMode(INA_I2C_SDA_PIN, INPUT_PULLUP);
-    pinMode(INA_I2C_SCL_PIN, OUTPUT_OPEN_DRAIN);
     digitalWrite(INA_I2C_SCL_PIN, HIGH);
+    pinMode(INA_I2C_SCL_PIN, OUTPUT_OPEN_DRAIN);
     for (uint8_t i = 0U; i < 9U; i++) {
         digitalWrite(INA_I2C_SCL_PIN, LOW);
         delayMicroseconds(5U);

@@ -251,11 +251,9 @@ static void on_espnow_recv(uint8_t *mac, uint8_t *data, uint8_t len) {
         return;
     }
     g_espnow_rx->hello_acked = true;
-    if (!g_espnow_rx->rx_pending) {
-        memcpy(&g_espnow_rx->rx_mailbox, &pkt, sizeof(pkt));
-        __asm__ __volatile__("" ::: "memory");
-        g_espnow_rx->rx_pending = true;
-    }
+    memcpy(&g_espnow_rx->rx_mailbox, &pkt, sizeof(pkt));
+    __asm__ __volatile__("" ::: "memory");
+    g_espnow_rx->rx_pending = true;
 }
 
 static void send_startup_hello(espnow_rx_t *ctx, uint32_t now_ms) {
@@ -267,6 +265,8 @@ static void send_startup_hello(espnow_rx_t *ctx, uint32_t now_ms) {
                      static_cast<int>(sizeof(hello))) == 0) {
         ctx->last_hello_ms = now_ms;
         ctx->last_tx_ms = now_ms;
+    } else {
+        ctx->tx_fail++;
     }
 }
 
@@ -300,6 +300,7 @@ static bool send_diag_pkt(espnow_rx_t *ctx, uint8_t kind, uint32_t token, uint32
     bool ok = esp_now_send(ctx->peer_mac, reinterpret_cast<uint8_t *>(&pkt),
                            static_cast<int>(sizeof(pkt))) == 0;
     if (ok) ctx->last_tx_ms = now_ms;
+    else ctx->tx_fail++;
     return ok;
 }
 #endif
@@ -358,7 +359,6 @@ void espnow_rx_init(espnow_rx_t *ctx, uint32_t now_ms, const uint8_t *persisted_
         ctx->bcast_peer_added = (esp_now_add_peer(const_cast<uint8_t *>(kBcastMac),
                                                   ESP_NOW_ROLE_COMBO,
                                                   0U, nullptr, 0U) == 0);
-        if (ctx->bcast_peer_added) send_startup_hello(ctx, now_ms);
     }
 #else
     (void)persisted_peer;

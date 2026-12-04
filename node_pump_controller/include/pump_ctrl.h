@@ -124,6 +124,8 @@ typedef struct {
     bool              pump_on;
     relay_seq_state_t relay_seq;
     uint32_t          relay_seq_since_ms;
+    uint32_t          ssr_off_ms;
+    bool              ssr_cooldown_active;
     bool              mech_relay_on;
     bool              ssr_on;
     pump_run_reason_t run_reason;

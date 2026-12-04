@@ -109,8 +109,18 @@ uint8_t pump_ctrl_get_fill_logs(const pump_ctrl_t *ctx,
 uint32_t pump_ctrl_local_day_id(uint32_t epoch_s, uint32_t *sec_of_day_out) {
     int64_t local_s = static_cast<int64_t>(epoch_s) + static_cast<int64_t>(SCHEDULE_TZ_OFFSET_S);
     if (local_s < 0LL) local_s = 0LL;
-    uint32_t day_id = static_cast<uint32_t>(local_s / 86400LL);
-    if (sec_of_day_out) *sec_of_day_out = static_cast<uint32_t>(local_s % 86400LL);
+    uint32_t day_id = 0UL;
+    uint32_t sec_day = 0UL;
+    if (local_s <= static_cast<int64_t>(UINT32_MAX)) {
+        uint32_t u32 = static_cast<uint32_t>(local_s);
+        day_id = u32 / UINT32_C(86400);
+        sec_day = u32 - day_id * UINT32_C(86400);
+    } else {
+        uint64_t u64 = static_cast<uint64_t>(local_s);
+        day_id = static_cast<uint32_t>(u64 / 86400ULL);
+        sec_day = static_cast<uint32_t>(u64 - static_cast<uint64_t>(day_id) * 86400ULL);
+    }
+    if (sec_of_day_out) *sec_of_day_out = sec_day;
     return day_id;
 }
 
@@ -192,13 +202,13 @@ void pump_ctrl_init(pump_ctrl_t *ctx, nv_store_t *nv, op_mode_t initial_mode, ui
  * ========================================================================== */
 static bool is_msg_stale(uint32_t local_epoch_s, uint32_t msg_epoch_s) {
     if (local_epoch_s < MIN_VALID_EPOCH || msg_epoch_s < MIN_VALID_EPOCH) return false;
-    return local_epoch_s > (msg_epoch_s + WATLVL_STALE_AGE_S);
+    return (local_epoch_s > msg_epoch_s) && ((local_epoch_s - msg_epoch_s) > WATLVL_STALE_AGE_S);
 }
 
 static bool is_rebooted_sender(const pump_ctrl_t *ctx, uint32_t seq, uint32_t msg_ep) {
     if (seq == 0UL || seq >= ctx->last_seq) return false;
     if (msg_ep < MIN_VALID_EPOCH || ctx->last_msg_epoch_s < MIN_VALID_EPOCH) return false;
-    return msg_ep > (ctx->last_msg_epoch_s + 2UL);
+    return (msg_ep > ctx->last_msg_epoch_s) && ((msg_ep - ctx->last_msg_epoch_s) > 2UL);
 }
 
 static bool is_seq_dup(const pump_ctrl_t *ctx, uint32_t now_ms, uint32_t seq, uint32_t msg_ep) {
@@ -388,7 +398,9 @@ static void fill_hist_check_midnight_reset(pump_ctrl_t *ctx, bool epoch_valid, u
         ctx->fill_hist.day_id = day_id;
         return;
     }
-    if (day_id != ctx->fill_hist.day_id) {
+    bool rolled = (day_id > ctx->fill_hist.day_id) ||
+                  ((ctx->fill_hist.day_id > day_id) && ((ctx->fill_hist.day_id - day_id) > 1UL));
+    if (rolled) {
         memset(ctx->fill_hist.entries, 0, sizeof(ctx->fill_hist.entries));
         ctx->fill_hist.count = 0U;
         ctx->fill_hist.head_idx = 0U;
@@ -802,6 +814,12 @@ bool pump_ctrl_ack_fault(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms) {
 }
 
 static void set_relay_seq(pump_ctrl_t *ctx, relay_seq_state_t next, uint32_t now_ms) {
+    if (ctx->relay_seq == RELAY_SEQ_ON && next != RELAY_SEQ_ON) {
+        ctx->ssr_off_ms = now_ms;
+        ctx->ssr_cooldown_active = true;
+    } else if (next == RELAY_SEQ_OFF || next == RELAY_SEQ_ON) {
+        ctx->ssr_cooldown_active = false;
+    }
     ctx->relay_seq = next;
     ctx->relay_seq_since_ms = now_ms;
     ctx->mech_relay_on = (next != RELAY_SEQ_OFF);
@@ -810,7 +828,12 @@ static void set_relay_seq(pump_ctrl_t *ctx, relay_seq_state_t next, uint32_t now
 
 static void step_relay_starting(pump_ctrl_t *ctx, bool want_on, uint32_t now_ms) {
     if (!want_on) {
-        set_relay_seq(ctx, RELAY_SEQ_OFF, now_ms);
+        if (ctx->ssr_cooldown_active &&
+            elapsed_ms_safe(now_ms, ctx->ssr_off_ms) < PUMP_RELAY_OFF_DELAY_MS) {
+            set_relay_seq(ctx, RELAY_SEQ_STOPPING, ctx->ssr_off_ms);
+        } else {
+            set_relay_seq(ctx, RELAY_SEQ_OFF, now_ms);
+        }
     } else if (elapsed_ms_safe(now_ms, ctx->relay_seq_since_ms) >= PUMP_RELAY_ON_DELAY_MS) {
         set_relay_seq(ctx, RELAY_SEQ_ON, now_ms);
     }
@@ -884,13 +907,19 @@ uint32_t pump_ctrl_fault_rem_s(const pump_ctrl_t *ctx, uint32_t now_ms,
 }
 
 #ifndef UNIT_TEST_HOST
-static int8_t g_last_ssr_lvl   = -1;
-static int8_t g_last_relay_lvl = -1;
+static int8_t   g_last_ssr_lvl   = -1;
+static int8_t   g_last_relay_lvl = -1;
+static uint32_t g_ssr_off_ms     = 0UL;
+static bool     g_ssr_off_armed  = false;
 
 static void write_ssr_pin(bool on) {
 #if PUMP_SSR_ENABLED
     int8_t next = on ? 1 : 0;
     if (next == g_last_ssr_lvl) return;
+    if (g_last_ssr_lvl == 1 && next == 0) {
+        g_ssr_off_ms = millis();
+        g_ssr_off_armed = true;
+    }
     g_last_ssr_lvl = next;
     digitalWrite(PUMP_SSR_PIN, on ? HIGH : LOW);
 #else
@@ -940,12 +969,22 @@ void pump_hw_write(bool ssr_on, bool mech_on) {
 
 void pump_hw_force_off(void) {
     bool ssr_was_on = (g_last_ssr_lvl == 1);
+    int8_t mech_on_lvl = static_cast<int8_t>(PUMP_RELAY_ACTIVE_LOW ? LOW : HIGH);
+    bool mech_was_on = (g_last_relay_lvl == mech_on_lvl);
     write_ssr_pin(false);
+    uint32_t settle_ms = 0UL;
     if (ssr_was_on) {
+        settle_ms = 25UL;
+    } else if (mech_was_on && g_ssr_off_armed) {
+        uint32_t el = elapsed_ms_safe(millis(), g_ssr_off_ms);
+        if (el < 25UL) settle_ms = 25UL - el;
+    }
+    if (settle_ms > 0UL) {
         ESP.wdtFeed();
-        delay(25U); // >= 1 full 50 Hz AC cycle so zero-cross SSR stops conducting before mech relay opens
+        delay(settle_ms); // >= 1 full 50 Hz AC cycle so zero-cross SSR stops conducting before mech relay opens
         ESP.wdtFeed();
     }
+    g_ssr_off_armed = false;
     write_mech_relay_pin(false);
 }
 

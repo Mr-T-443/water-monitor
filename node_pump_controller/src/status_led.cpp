@@ -6,7 +6,7 @@
 #endif
 
 static bool eval_blink(status_led_t *ctx, uint32_t now_ms, uint32_t half_period_ms) {
-    if ((uint32_t)(now_ms - ctx->last_toggle_ms) >= half_period_ms) {
+    if (elapsed_ms_safe(now_ms, ctx->last_toggle_ms) >= half_period_ms) {
         ctx->last_toggle_ms = now_ms;
         ctx->led_on = !ctx->led_on;
     }

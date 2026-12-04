@@ -665,10 +665,10 @@ static void test_daily_fill_history_and_midnight_reset(void) {
     uint32_t ep_2355 = kDayStartUtc + 86100UL;
     uint32_t ep_0005 = kDayStartUtc + 86700UL;
     pump_ctrl_set_op_mode(&pc, &nv, OP_MODE_AUTO, 1500000UL, ep_2355);
-    tf = 1497000UL; epf = ep_2355 - 4UL; sqf = 40UL;
+    tf = 1497000UL; epf = static_cast<uint32_t>(ep_2355 - 4U); sqf = 40UL;
     feed_mqtt_rep(&pc, &nv, &tf, &epf, &sqf, 0U, PUMP_WLVL_ON_CONSEC);
     assert(pc.pump_on);
-    tf = 2097000UL; epf = ep_0005 - 4UL; sqf = 50UL;
+    tf = 2097000UL; epf = static_cast<uint32_t>(ep_0005 - 4U); sqf = 50UL;
     feed_mqtt_rep(&pc, &nv, &tf, &epf, &sqf, 5U, PUMP_WLVL_OFF_CONSEC);
     assert(pc.fill_hist.day_id == pump_ctrl_local_day_id(ep_0005, nullptr));
     assert(pc.fill_hist.count == 1U && pc.fill_hist.total_count == 1U);
@@ -731,7 +731,7 @@ static void test_daily_fill_history_and_midnight_reset(void) {
     // 16 worst-case lockout entries fit cleanly inside MQTT_FILL_PAYLOAD_MAX
     for (uint8_t k = 0U; k < PUMP_FILL_LOG_CAP; k++) {
         pump_fill_log_entry_t le{};
-        le.start_epoch_s = ep_next_day + k * 2000UL;
+        le.start_epoch_s = static_cast<uint32_t>(ep_next_day + static_cast<uint32_t>(k) * 2000U);
         le.end_epoch_s   = le.start_epoch_s + 1800UL;
         le.duration_s    = 1800U;
         le.run_reason    = RUN_REASON_SCHEDULE;
@@ -1029,6 +1029,73 @@ static void test_dual_relay_sequencer(void) {
     uint32_t tm = 30000UL, sqm = 10UL;
     feed_mqtt_rep(&pc, &nv, &tm, &ep_m, &sqm, 5U, PUMP_WLVL_OFF_CONSEC);
     assert(!pc.pump_on && !pc.recovery_pending && nv.live.run_in_progress == 0U);
+
+    // 8. Deep-audit regressions:
+    // 8a. ON -> STOPPING -> STARTING -> STOP enforces remaining 3 s cooldown (zero hot mech-relay break)
+    nv_store_test_reset();
+    nv_store_init(&nv);
+    pump_ctrl_init(&pc, &nv, OP_MODE_MANUAL, 1000UL);
+    assert(pump_ctrl_request_start(&pc, &nv, true, 1000UL, ep_m));
+    pump_ctrl_poll(&pc, &nv, 1000UL, true, true, ep_m);
+    pump_ctrl_poll(&pc, &nv, 1000UL + PUMP_RELAY_ON_DELAY_MS, true, true, ep_m + 2U);
+    assert(pc.relay_seq == RELAY_SEQ_ON && pc.ssr_on && pc.mech_relay_on);
+    uint32_t t_s0 = 5000UL;
+    assert(pump_ctrl_request_stop(&pc, &nv, t_s0, ep_m + 4U));
+    pump_ctrl_poll(&pc, &nv, t_s0, true, true, ep_m + 4U);
+    assert(pc.relay_seq == RELAY_SEQ_STOPPING && !pc.ssr_on && pc.mech_relay_on);
+    assert(pump_ctrl_request_start(&pc, &nv, true, t_s0 + 5UL, ep_m + 4U));
+    pump_ctrl_poll(&pc, &nv, t_s0 + 5UL, true, true, ep_m + 4U);
+    assert(pc.relay_seq == RELAY_SEQ_STARTING && !pc.ssr_on && pc.mech_relay_on);
+    assert(pump_ctrl_request_stop(&pc, &nv, t_s0 + 10UL, ep_m + 4U));
+    pump_ctrl_poll(&pc, &nv, t_s0 + 10UL, true, true, ep_m + 4U);
+    assert(pc.relay_seq == RELAY_SEQ_STOPPING && !pc.ssr_on && pc.mech_relay_on);
+    pump_ctrl_poll(&pc, &nv, t_s0 + PUMP_RELAY_OFF_DELAY_MS - 1UL, true, true, ep_m + 7U);
+    assert(pc.relay_seq == RELAY_SEQ_STOPPING && pc.mech_relay_on);
+    pump_ctrl_poll(&pc, &nv, t_s0 + PUMP_RELAY_OFF_DELAY_MS, true, true, ep_m + 7U);
+    assert(pc.relay_seq == RELAY_SEQ_OFF && !pc.mech_relay_on && !pc.ssr_on);
+
+    // 8b. UINT32_MAX epoch wraparound immunity in is_msg_stale & is_rebooted_sender
+    nv_store_test_reset();
+    nv_store_init(&nv);
+    pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
+    assert(pump_ctrl_on_mqtt(&pc, 2000UL, 0UL, 2U, 10UL, 0xFFFFFFFFU));
+    assert(!pump_ctrl_on_mqtt(&pc, 6000UL, 0UL, 3U, 9UL, ep_m));
+    assert(pc.dup_drops == 1U);
+
+    // 8c. Backward 1-day SNTP jitter across midnight IST preserves fill history
+    nv_store_test_reset();
+    nv_store_init(&nv);
+    pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
+    uint32_t ep_mid = kDayStartUtc + 86401U;
+    tm = 2000UL; sqm = 1UL;
+    feed_mqtt_rep(&pc, &nv, &tm, &ep_mid, &sqm, 0U, PUMP_WLVL_ON_CONSEC);
+    assert(pc.pump_on);
+    tm += 10000UL; ep_mid += 10U;
+    feed_mqtt_rep(&pc, &nv, &tm, &ep_mid, &sqm, 5U, PUMP_WLVL_OFF_CONSEC);
+    assert(pc.fill_hist.count == 1U && pc.fill_hist.total_count == 1U);
+    pump_ctrl_poll(&pc, &nv, tm + 1000UL, true, true, kDayStartUtc + 86398U);
+    assert(pc.fill_hist.count == 1U && pc.fill_hist.total_count == 1U);
+
+    // 8d. Adversarial JSON smuggling, unbalanced braces & key/value confusion on /cmd & /watlvl
+    const char *pc_s1 = "{\"cmd\":\"pump_on\"} junk {}";
+    const char *pc_s2 = "{\"a\":1}}{\"cmd\":\"pump_on\"}";
+    const char *pc_s3 = "{\"cmd\":\"pump_on\",\"x\":\"unclosed}";
+    const char *pc_s4 = "{\"note\":\"cmd\":\"pump_on\"}";
+    assert(mqtt_parse_cmd_payload(reinterpret_cast<const uint8_t *>(pc_s1), strlen(pc_s1)) == PUMP_CMD_NONE);
+    assert(mqtt_parse_cmd_payload(reinterpret_cast<const uint8_t *>(pc_s2), strlen(pc_s2)) == PUMP_CMD_NONE);
+    assert(mqtt_parse_cmd_payload(reinterpret_cast<const uint8_t *>(pc_s3), strlen(pc_s3)) == PUMP_CMD_NONE);
+    assert(mqtt_parse_cmd_payload(reinterpret_cast<const uint8_t *>(pc_s4), strlen(pc_s4)) == PUMP_CMD_NONE);
+    watlvl_rx_t wrx{};
+    const char *w_s1 = "{\"note\":\"wlvl\":0,\"seq\":1}";
+    const char *w_s2 = "{\"wlvl\":0,\"seq\":1} trailing {}";
+    assert(!mqtt_parse_watlvl_frame(reinterpret_cast<const uint8_t *>(w_s1), strlen(w_s1), &wrx));
+    assert(!mqtt_parse_watlvl_frame(reinterpret_cast<const uint8_t *>(w_s2), strlen(w_s2), &wrx));
+
+    // 8e. pump_ctrl_local_day_id fast 32-bit path & Y2106 64-bit fallback
+    uint32_t sod = 0U;
+    uint32_t d_hi = pump_ctrl_local_day_id(0xFFFFFFFFU, &sod);
+    assert(d_hi == static_cast<uint32_t>((0xFFFFFFFFULL + static_cast<uint64_t>(SCHEDULE_TZ_OFFSET_S)) / 86400ULL));
+    assert(sod == static_cast<uint32_t>((0xFFFFFFFFULL + static_cast<uint64_t>(SCHEDULE_TZ_OFFSET_S)) % 86400ULL));
 }
 
 static void test_adversarial_fuzz(void) {
@@ -1040,10 +1107,10 @@ static void test_adversarial_fuzz(void) {
     ina3221_mgr_init(&ina, 0UL);
 
     for (uint32_t i = 0UL; i < 50000UL; i++) {
-        seed = seed * 1664525UL + 1013904223UL;
+        seed = static_cast<uint32_t>(seed * 1664525U + 1013904223U);
         size_t n = static_cast<size_t>(seed % sizeof(buf));
         for (size_t j = 0U; j < n; j++) {
-            seed = seed * 1664525UL + 1013904223UL;
+            seed = static_cast<uint32_t>(seed * 1664525U + 1013904223U);
             buf[j] = static_cast<uint8_t>(seed >> 24);
         }
         uint8_t lvl = 0U;
