@@ -103,11 +103,11 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 ## 4. Published Telemetry Schemas
 
 ### 4.1 `water_monitor/node_water_monitor/esp8266` (ESP-07 Bridge Health)
-- **Retained:** `true` | **Cadence:** `4 s` | **Max Size:** `224 B` | **LWT:** `{}\n`
+- **Retained:** `true` | **Cadence:** `4 s` | **Max Size:** `320 B` | **LWT:** `{}\n`
 
 **Example Payload:**
 ```json
-{"ep":1796200000,"host":"node_water_monitor.local","ip":"192.168.1.14","rssi":-64,"gw_ms":1.4,"up":1507,"rbt":603293,"adc":405,"mem":[34876,47044],"el":1,"en_rtt":2.6}
+{"ep":1796200000,"host":"node_water_monitor.local","ip":"192.168.1.14","rssi":-64,"ch":6,"gw_ms":1.4,"up":1507,"rbt":603293,"adc":405,"mem":[35076,46844],"frag":4,"rst":4,"el":1,"en_rtt":2.6,"en_ok":88,"en_fail":0,"leo_ok":375,"leo_bad":0}
 ```
 
 | Field | Type | Range / Unit | Meaning |
@@ -116,13 +116,18 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 | `host` | `string` | mDNS hostname | `"node_water_monitor.local"` |
 | `ip` | `string` | IPv4 dotted quad | Current LAN IP address |
 | `rssi` | `int` | dBm (typ. `-100..-30`) | Wi-Fi signal strength |
+| `ch` | `uint8` | `0..14` | Active Wi-Fi/ESP-NOW radio channel |
 | `gw_ms` | `float \| null` | ms (0.1 ms precision) | Non-blocking lwIP raw ICMP Echo RTT to AP gateway (`null` if timed out) |
 | `up` | `uint32` | seconds | ESP-07 uptime (auto-restarts at `604800 s` = 7 days) |
 | `rbt` | `uint32` | seconds | Countdown remaining to mandatory 7-day (`604,800 s`) auto-restart (saturated at `0`) |
 | `adc` | `uint16` | `0..1023` ADC | Wi-Fi RF-safe `2 Hz` (`500 ms`) 5-sample median filtered `A0` reading |
 | `mem` | `[uint32, uint32]` | `[used, free]` bytes | ESP8266 DRAM usage out of `81,920 B` (`80 KB`) |
-| `el` | `0 \| 1` | boolean int | ESP-NOW peer link (`1` = ACK within `12 s`, `0` = down/unconfigured) |
+| `frag` | `uint8` | `%` | ESP8266 heap fragmentation percentage |
+| `rst` | `uint8` | `0..6` | SDK reset reason code (`0=PWR`, `1=HW_WDT`, `2=EXCP`, `3=SW_WDT`, `4=SW_RST`, `5=WAKE`, `6=EXT_RST`) |
+| `el` | `0 \| 1` | boolean int | ESP-NOW peer link (`1` = ACK within `12 s` / `< 3` consecutive TX failures, `0` = down/unconfigured) |
 | `en_rtt` | `float \| null` | ms (0.1 ms precision) | Bidirectional ESP-NOW `WLVD` ping/pong round-trip latency (`null` if stale/down) |
+| `en_ok` / `en_fail` | `uint32` | packet count | Cumulative ESP-NOW TX ACK successes and failures |
+| `leo_ok` / `leo_bad` | `uint32` | frame count | Valid vs rejected Arduino Leonardo UART0 JSONL frames |
 
 ---
 
@@ -222,7 +227,7 @@ Neither firmware publishes a dedicated `/ack` or `/resp` topic. Commands are pro
 ---
 
 ### 4.4 `water_monitor/node_pump_controller/telemetry`, `/events`, and `/mac` (ESP-12F Pump Controller)
-- **`/telemetry`:** Retained `true`, cadence `4 s`, max size `768 B`, LWT `{}\n`. Reports: `ep`, `host`, `ip`, `mac`, `rssi`, `gw_ms` (async gateway ICMP RTT ms or `null`), `up`, `rbt` (seconds left to 7-day reboot, saturated at `0`), `mem` (`[used,free]`), physical `mode` (`"auto"` / `"manual"`), `adc`, `lvl`, `src` (`"none"` / `"mqtt"` / `"espnow"`), `seq`, `pump` (`0|1`), `reason`, `run_s`, `fault`, `flt_rem`, `flt_cnt`, `sched_day`, `sched_mask` (`0..7` bitmask for `07:00`/`15:00`/`21:00` IST slots), `rec`, `espnow`, `en_ack`, `en_rtt` (bidirectional `WLVD` ESP-NOW RTT ms or `null`), `mrx`, `erx`, `dup`, `stale`, `pok`, `drop`, and 3-rail `ina` (`{"24v","5v","3.3v"} | null` each with `v`, `i`, `w`, `sv`).
+- **`/telemetry`:** Retained `true`, cadence `4 s`, max size `896 B`, LWT `{}\n`. Reports: `ep`, `host`, `ip`, `mac`, `rssi`, `ch`, `gw_ms` (async gateway ICMP RTT ms or `null`), `up`, `rbt` (seconds left to 7-day reboot, saturated at `0`), `mem` (`[used,free]`), `frag` (`%` heap fragmentation), `rst` (SDK reset reason), physical `mode` (`"auto"` / `"manual"`), `adc`, `lvl`, `stk` (`[on_streak, off_streak]`), `src` (`"none"` / `"mqtt"` / `"espnow"`), `seq`, `pump` (`0|1`), `reason`, `run_s`, `fault`, `flt_rem`, `flt_cnt`, `sched_day`, `sched_mask` (`0..7` bitmask for `07:00`/`15:00`/`21:00` IST slots), `rec`, `espnow`, `en_ack`, `en_rtt` (bidirectional `WLVD` ESP-NOW RTT ms or `null`), `en_ok`, `en_fail`, `en_ign` (ESP-NOW `WLV1` packets ignored while MQTT is primary), `en_bad`, `mrx`, `erx`, `dup`, `stale`, `pok`, `drop`, and 3-rail `ina` (`{"24v","5v","3.3v"} | null` each with `v`, `i`, `w`, `sv`).
 - **`/events`:** Retained `false`, max size `160 B`, on-event JSONL (e.g., `{"ep":...,"evt":"fault_timeout_30m","mode":"auto","pump":0,"lvl":1,"fault":"timeout_30m","run_s":1800}\n`).
 - **`/mac` (and `node_water_monitor/mac`):** Retained `true`, published at startup/reconnect (`{"ep":...,"mac":"a4:cf:12:34:56:78","host":"node_pump_controller.local"}\n`) for mutual ESP-NOW peer auto-pairing.
 

@@ -621,8 +621,8 @@ make release
 
 # Build individual targets
 make build-leonardo          # -> build/leonardo/sht40_node.hex (24,698 B Flash, 1,796 B SRAM, 42 B EEPROM)
-make build-esp8266           # -> build/esp8266/firmware.bin (354,544 B bin; 350,399 B ELF Flash, 34,876 B RAM)
-make build-pump              # -> build/node_pump_controller/firmware.bin (364,784 B bin; 360,627 B ELF Flash, 36,680 B RAM)
+make build-esp8266           # -> build/esp8266/firmware.bin (354,384 B bin; 350,235 B ELF Flash, 35,076 B RAM)
+make build-pump              # -> build/node_pump_controller/firmware.bin (364,480 B bin; 360,335 B ELF Flash, 36,944 B RAM)
 make build-nodemcuv2         # -> build/esp8266/firmware_nodemcuv2.bin
 make build-pump-nodemcuv2    # -> build/node_pump_controller/firmware_nodemcuv2.bin
 
@@ -655,7 +655,7 @@ make distclean
 
 * **ESP-07 Hardware Details (Verified on `/dev/ttyUSB0` via CH340):**
   * **SoC:** `ESP8266EX`, `26 MHz` crystal, `160 MHz` CPU, `80 KB` RAM, Wi-Fi (STA MAC configured via `ESPNOW_WATER_MON_MAC` in `.env` or MQTT `/mac`).
-  * **Flash:** `1 MB` (`Manufacturer: 68`, `Device: 4014`), `esp07` PlatformIO environment (`eagle.flash.1m64.ld`, `350,399 B` / `36.6%` Flash, `34,876 B` / `42.6%` RAM).
+  * **Flash:** `1 MB` (`Manufacturer: 68`, `Device: 4014`), `esp07` PlatformIO environment (`eagle.flash.1m64.ld`, `350,235 B` / `36.5%` Flash, `35,076 B` / `42.8%` RAM).
 * **ESP-07 Initial USB-UART Flashing & Boot Strapping:**
   * Ensure `CH_PD` (`EN`), `GPIO0`, and `GPIO2` have `10 kΩ` pull-ups to `3.3V` and `GPIO15` has a `10 kΩ` pull-down to `GND`.
   * Before flashing over `GPIO1`/`GPIO3` with a `3.3V` USB-UART adapter, disconnect the `BSS138` level-shifter `LV1`/`LV2` jumpers so the Leonardo's `TX1` does not contend on `GPIO3`, hold `GPIO0` `LOW`, and reset. Reconnect `LV1`/`LV2` afterward—all future updates use wireless password-protected OTA (`make upload-esp8266-ota`).
