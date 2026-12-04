@@ -101,6 +101,29 @@ static void test_watlvl_extraction_and_espnow_packet(void) {
     memcpy(raw, &pkt, sizeof(pkt));
     raw[8] ^= 0x01U;
     assert(!espnow_unpack_watlvl(raw, sizeof(raw), &decoded));
+
+    // Additive ulvl + nullable wlvl ESP-NOW packet encoding & validation
+    watlvl_espnow_pkt_t u_pkt{};
+    espnow_pack_watlvl(&u_pkt, 77UL, 1796200000UL, 0U, true, false, true, 4U);
+    assert((u_pkt.flags & ESPNOW_FLAG_WLVL_NULL) != 0U &&
+           (u_pkt.flags & ESPNOW_FLAG_ULVL_OK) != 0U &&
+           (u_pkt.flags & ESPNOW_FLAG_MQTT_OK) != 0U);
+    assert(espnow_unpack_watlvl(reinterpret_cast<const uint8_t *>(&u_pkt), sizeof(u_pkt), &decoded));
+    assert(((decoded.flags & ESPNOW_ULVL_MASK) >> ESPNOW_ULVL_SHIFT) == 4U);
+
+    // Reject packet when both WLVL_NULL is set AND ULVL_OK is unset
+    watlvl_espnow_pkt_t bad_empty = u_pkt;
+    bad_empty.flags = static_cast<uint8_t>(ESPNOW_FLAG_WLVL_NULL);
+    bad_empty.crc16 = espnow_crc16(reinterpret_cast<const uint8_t *>(&bad_empty),
+                                   sizeof(bad_empty) - sizeof(bad_empty.crc16));
+    assert(!espnow_unpack_watlvl(reinterpret_cast<const uint8_t *>(&bad_empty), sizeof(bad_empty), &decoded));
+
+    // Reject packet when ULVL value in flags bits [5:3] > 5
+    watlvl_espnow_pkt_t bad_ulvl = u_pkt;
+    bad_ulvl.flags = static_cast<uint8_t>(ESPNOW_FLAG_WLVL_NULL | ESPNOW_FLAG_ULVL_OK | (6U << ESPNOW_ULVL_SHIFT));
+    bad_ulvl.crc16 = espnow_crc16(reinterpret_cast<const uint8_t *>(&bad_ulvl),
+                                  sizeof(bad_ulvl) - sizeof(bad_ulvl.crc16));
+    assert(!espnow_unpack_watlvl(reinterpret_cast<const uint8_t *>(&bad_ulvl), sizeof(bad_ulvl), &decoded));
 }
 
 static void test_mqtt_failover_and_isolated_outboxes(void) {
@@ -135,6 +158,15 @@ static void test_mqtt_failover_and_isolated_outboxes(void) {
     assert(!mqtt_payload_has_reboot_cmd((const uint8_t *)"{\"cmd\":\"noop\"}", 14U));
     assert(!mqtt_payload_has_reboot_cmd((const uint8_t *)"{\"note\":\"re" "boot\"}", 17U));
     assert(!mqtt_payload_has_reboot_cmd((const uint8_t *)"{\"re" "boot\":true}", 15U));
+
+    const uint8_t rbt_esp[] = "{\"cmd\":\"re" "boot_esp\"}";
+    const uint8_t rbt_all[] = " { \"cmd\" : \"re" "boot_all\" } ";
+    assert(mqtt_payload_has_reboot_esp_cmd(rbt_esp, sizeof(rbt_esp) - 1U));
+    assert(!mqtt_payload_has_reboot_esp_cmd(rbt_msg, sizeof(rbt_msg) - 1U));
+    assert(!mqtt_payload_has_reboot_esp_cmd(rbt_all, sizeof(rbt_all) - 1U));
+    assert(mqtt_payload_has_reboot_all_cmd(rbt_all, sizeof(rbt_all) - 1U));
+    assert(!mqtt_payload_has_reboot_all_cmd(rbt_msg, sizeof(rbt_msg) - 1U));
+    assert(!mqtt_payload_has_reboot_all_cmd(rbt_esp, sizeof(rbt_esp) - 1U));
 
     uint16_t cal_ppm = 0U;
     bool cal_has_t = false;
@@ -690,26 +722,39 @@ static void test_phase1_and_phase3_audit_regressions(void) {
     diag_raw[10] ^= 0x01U;
     assert(!espnow_unpack_diag(diag_raw, sizeof(diag_raw), &diag_out));
 
+    // ESP-07 median-5 ADC filter: rejects single spike and clamps > 1023
+    esp_adc_filter_t af;
+    esp_adc_filter_init(&af, 100UL);
+    assert(esp_adc_filter_push(&af, 400U) == 400U);
+    assert(esp_adc_filter_push(&af, 410U) == 410U);
+    assert(esp_adc_filter_push(&af, 2000U) == 410U); // Clamped to 1023, median still 410
+    assert(esp_adc_filter_push(&af, 405U) == 410U);
+    assert(esp_adc_filter_push(&af, 402U) == 405U);
+
     const uint8_t ip[4] = {192U, 168U, 1U, 14U};
     char tel_buf[MQTT_ESP_PAYLOAD_MAX];
     size_t tn = mqtt_format_esp_telemetry_jsonl(tel_buf, sizeof(tel_buf), 1796200000UL,
-                                                ip, -62, 1507UL, 42800UL, 1U, &wm, &tx);
+                                                ip, -62, 1507UL, 42800UL, 1U, &wm, &tx, 405U);
     assert(tn > 0U && tn < MQTT_ESP_PAYLOAD_MAX && tel_buf[tn - 1U] == '\n');
     assert(strstr(tel_buf, "\"gw_ms\":1.8") != nullptr);
     assert(strstr(tel_buf, "\"en_rtt\":2.6") != nullptr);
+    assert(strstr(tel_buf, "\"rbt\":603293") != nullptr);
+    assert(strstr(tel_buf, "\"adc\":405") != nullptr);
 
     wm.gw_ping_ok = false;
     tx.rtt_valid = false;
     tn = mqtt_format_esp_telemetry_jsonl(tel_buf, sizeof(tel_buf), 1796200000UL,
-                                         ip, -62, 1507UL, 42800UL, 0U, &wm, &tx);
+                                         ip, -62, 1507UL, 42800UL, 0U, &wm, &tx, 0U);
     assert(tn > 0U && strstr(tel_buf, "\"gw_ms\":null") != nullptr &&
-           strstr(tel_buf, "\"en_rtt\":null") != nullptr);
+           strstr(tel_buf, "\"en_rtt\":null") != nullptr &&
+           strstr(tel_buf, "\"adc\":0") != nullptr);
 
     wm.gw_ping_ok = true; wm.gw_rtt_0p1ms = 60000U;
     tx.rtt_valid = true;  tx.rtt_0p1ms = 60000U;
     tn = mqtt_format_esp_telemetry_jsonl(tel_buf, sizeof(tel_buf), UINT32_MAX,
-                                         ip, -100, UINT32_MAX, ESP_DRAM_TOTAL_BYTES, 1U, &wm, &tx);
-    assert(tn > 0U && tn < MQTT_ESP_PAYLOAD_MAX);
+                                         ip, -100, UINT32_MAX, ESP_DRAM_TOTAL_BYTES, 1U, &wm, &tx, 4096U);
+    assert(tn > 0U && tn < MQTT_ESP_PAYLOAD_MAX &&
+           strstr(tel_buf, "\"rbt\":0") != nullptr && strstr(tel_buf, "\"adc\":1023") != nullptr);
 }
 
 int main(void) {

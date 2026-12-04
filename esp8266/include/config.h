@@ -232,6 +232,8 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
  * ========================================================================== */
 #define ESP_WDT_TIMEOUT_MS      4000U       // Core arg ignored on NonOS SDK (actual SW WDT ~3.2 s, HW ~8.2 s)
 #define ESP_REBOOT_UPTIME_S     604800UL    // Mandatory auto-restart at 7 days uptime (7 * 86400 s)
+#define ESP_ADC_SAMPLE_MS       500UL       // 2 Hz Wi-Fi RF-safe A0 sampling cadence
+#define ESP_SELF_REBOOT_DELAY_MS 50UL       // Non-blocking UART0 drain before ESP-07 self-reboot
 
 static inline uint32_t elapsed_ms_safe(uint32_t now_ms, uint32_t since_ms) {
     int32_t diff = (int32_t)(now_ms - since_ms);

@@ -18,6 +18,7 @@ static mqtt_mgr_t   g_mqtt_mgr;
 static espnow_tx_t  g_espnow;
 static status_led_t g_led;
 static tds_mgr_t    g_tds;
+static esp_adc_filter_t g_adc;
 
 static uint64_t     g_uptime_ms      = 0ULL;
 static uint32_t     g_last_ms        = 0UL;
@@ -26,6 +27,9 @@ static uint32_t     g_cached_ep_s    = 0UL;
 static bool         g_cached_ep_ok   = false;
 static bool         g_ep_poll_primed = false;
 static bool         g_boot_wrom_done = false;
+static bool         g_self_rbt_req   = false;
+static bool         g_self_rbt_tx    = false;
+static uint32_t     g_self_rbt_ms    = 0UL;
 
 static void on_leo_rx_frame(char *jsonl, uint16_t len, uint16_t cap, void *arg) {
     (void)arg;
@@ -47,8 +51,10 @@ static void on_leo_rx_frame(char *jsonl, uint16_t len, uint16_t cap, void *arg) 
 
     // Send on every valid wlvl frame for live link check (el) and seamless MQTT failover
     bool mqtt_online = wifi_mgr_is_connected(&g_wifi) && mqtt_mgr_is_connected(&g_mqtt_mgr);
-    if (sample.has_wlvl && seq > 0UL) {
-        (void)espnow_tx_send_watlvl(&g_espnow, seq, ep_val, sample.wlvl, mqtt_online);
+    if ((sample.has_wlvl || sample.has_ulvl) && seq > 0UL) {
+        (void)espnow_tx_send_watlvl(&g_espnow, seq, ep_val,
+                                    sample.has_wlvl ? sample.wlvl : 0U, mqtt_online,
+                                    sample.has_wlvl, sample.has_ulvl, sample.ulvl);
     }
 }
 
@@ -69,10 +75,26 @@ static void register_pump_peer_mac(const uint8_t mac[6]) {
     (void)tds_mgr_set_pump_mac(&g_tds, mac);
 }
 
-static void handle_mqtt_commands(void) {
+static void handle_reboot_commands(uint32_t now_ms) {
     if (mqtt_mgr_consume_reboot_cmd(&g_mqtt_mgr)) {
         leo_uart_request_reboot(&g_uart);
     }
+    if (mqtt_mgr_consume_reboot_esp_cmd(&g_mqtt_mgr)) {
+        g_self_rbt_req = true;
+        g_self_rbt_tx = false;
+        g_self_rbt_ms = now_ms;
+    }
+    if (mqtt_mgr_consume_reboot_all_cmd(&g_mqtt_mgr)) {
+        leo_uart_request_reboot(&g_uart);
+        g_self_rbt_req = true;
+        g_self_rbt_tx = true;
+        g_self_rbt_ms = now_ms;
+    }
+}
+
+static void handle_mqtt_commands(uint32_t now_ms) {
+    handle_reboot_commands(now_ms);
+
     uint16_t tds_ppm = 0U;
     bool tds_has_t = false;
     int16_t tds_t_c100 = 0;
@@ -111,6 +133,31 @@ static void handle_mqtt_commands(void) {
     }
 }
 
+static void prime_esp_adc(uint32_t now_ms) {
+    esp_adc_filter_init(&g_adc, now_ms);
+    for (uint8_t i = 0U; i < 5U; i++) {
+        (void)esp_adc_filter_push(&g_adc, static_cast<uint16_t>(analogRead(A0)));
+        if (i < 4U) delay(2U);
+    }
+}
+
+static void poll_esp_adc(uint32_t now_ms, bool ota_busy) {
+    if (ota_busy || elapsed_ms_safe(now_ms, g_adc.last_sample_ms) < ESP_ADC_SAMPLE_MS) return;
+    g_adc.last_sample_ms = now_ms;
+    (void)esp_adc_filter_push(&g_adc, static_cast<uint16_t>(analogRead(A0)));
+}
+
+static bool should_self_reboot(uint32_t now_ms, bool ota_busy, bool uart_tx_busy) {
+    if (!g_self_rbt_req || ota_busy) return false;
+    if (g_self_rbt_tx) {
+        if (uart_tx_busy) return false;
+        g_self_rbt_tx = false;
+        g_self_rbt_ms = now_ms;
+        return false;
+    }
+    return elapsed_ms_safe(now_ms, g_self_rbt_ms) >= ESP_SELF_REBOOT_DELAY_MS;
+}
+
 static bool should_auto_reboot(uint64_t uptime_ms, bool ota_busy, bool uart_tx_busy) {
     if (ota_busy || uart_tx_busy) return false;
     return (uptime_ms / 1000ULL) >= (uint64_t)ESP_REBOOT_UPTIME_S;
@@ -134,6 +181,7 @@ void setup(void) {
     status_led_init(&g_led);
     tds_mgr_init(&g_tds, now_ms);
     leo_uart_hw_init(&g_uart);
+    prime_esp_adc(now_ms); // Median-seed A0 before Wi-Fi RF starts
     // Initialize Wi-Fi STA before esp_now_init() so WiFi.mode() never resets ESP-NOW
     wifi_mgr_init(&g_wifi, now_ms);
     espnow_tx_init(&g_espnow,
@@ -159,6 +207,7 @@ void loop(void) {
     ota_mgr_poll(&g_ota, wifi_ok);
     bool ota_busy = ota_mgr_is_busy(&g_ota);
     espnow_tx_poll(&g_espnow, now_ms, ota_busy, wifi_scan);
+    poll_esp_adc(now_ms, ota_busy);
 
     if (!g_ep_poll_primed || elapsed_ms_safe(now_ms, g_last_ep_ms) >= 500UL) {
         g_ep_poll_primed = true;
@@ -174,13 +223,16 @@ void loop(void) {
     leo_uart_poll(&g_uart, now_ms, g_cached_ep_ok, g_cached_ep_s, ota_busy,
                   on_leo_rx_frame, nullptr);
 
-    mqtt_mgr_poll(&g_mqtt_mgr, now_ms, g_uptime_ms, wifi_ok, ota_busy, &g_wifi, &g_espnow);
-    handle_mqtt_commands();
+    mqtt_mgr_poll(&g_mqtt_mgr, now_ms, g_uptime_ms, wifi_ok, ota_busy,
+                  &g_wifi, &g_espnow, g_adc.filtered);
+    handle_mqtt_commands(now_ms);
 
     bool rx_pulse = leo_uart_consume_rx_pulse(&g_uart);
     status_led_poll(&g_led, now_ms, wifi_ok, ota_busy, rx_pulse);
 
-    if (should_auto_reboot(g_uptime_ms, ota_busy, leo_uart_has_pending_tx(&g_uart))) {
+    bool uart_tx_busy = leo_uart_has_pending_tx(&g_uart);
+    if (should_self_reboot(now_ms, ota_busy, uart_tx_busy) ||
+        should_auto_reboot(g_uptime_ms, ota_busy, uart_tx_busy)) {
         perform_safe_restart();
     }
 }

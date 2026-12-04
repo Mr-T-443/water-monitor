@@ -10,6 +10,10 @@
 #define ESPNOW_DIAG_PONG     2U
 #define ESPNOW_RTT_INVALID   0xFFFFU
 #define ESPNOW_FLAG_MQTT_OK  0x01U
+#define ESPNOW_FLAG_ULVL_OK  0x02U   // Bit 1: ultrasonic level valid in bits[5:3]
+#define ESPNOW_FLAG_WLVL_NULL 0x04U  // Bit 2: probe level invalid/null (0 = level field valid)
+#define ESPNOW_ULVL_SHIFT    3U
+#define ESPNOW_ULVL_MASK     0x38U   // Bits[5:3]: ultrasonic level 0..5
 #define ESPNOW_ROLE_PUMP_ID  1U
 #define ESPNOW_ROLE_MON_ID   2U
 
@@ -81,7 +85,8 @@ uint16_t espnow_crc16(const uint8_t *data, size_t len);
 uint16_t espnow_us_to_0p1ms(uint32_t rtt_us);
 
 void     espnow_pack_watlvl(watlvl_espnow_pkt_t *pkt, uint32_t seq,
-                            uint32_t epoch_s, uint8_t level, bool mqtt_ok);
+                            uint32_t epoch_s, uint8_t level, bool mqtt_ok,
+                            bool has_wlvl = true, bool has_ulvl = false, uint8_t ulvl = 0U);
 bool     espnow_unpack_watlvl(const uint8_t *buf, size_t len,
                               watlvl_espnow_pkt_t *out);
 
@@ -105,7 +110,8 @@ bool espnow_tx_set_peer_mac(espnow_tx_t *ctx, const uint8_t mac[6]);
 void espnow_tx_sync_channel(espnow_tx_t *ctx, bool wifi_connected, bool wifi_scanning);
 void espnow_tx_poll(espnow_tx_t *ctx, uint32_t now_ms, bool ota_busy, bool wifi_scanning);
 bool espnow_tx_send_watlvl(espnow_tx_t *ctx, uint32_t seq, uint32_t epoch_s,
-                           uint8_t level, bool mqtt_ok);
+                           uint8_t level, bool mqtt_ok,
+                           bool has_wlvl = true, bool has_ulvl = false, uint8_t ulvl = 0U);
 #endif
 
 #endif /* ESPNOW_LINK_H */

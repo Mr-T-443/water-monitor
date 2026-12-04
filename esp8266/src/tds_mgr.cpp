@@ -369,51 +369,9 @@ bool tds_mgr_apply_cfg(tds_mgr_t *ctx, const esp_runtime_cfg_t *next_cfg) {
 /* ============================================================================
  * 3. BOUNDED LEONARDO JSONL EXTRACTION, STATS & IN-PLACE SPLICE
  * ========================================================================== */
-static const char *find_subseq(const char *hay, size_t hay_len,
-                               const char *needle, size_t n_len) {
-    if (!hay || !needle || n_len == 0U || hay_len < n_len) return nullptr;
-    const char *p = hay;
-    const char *end = hay + (hay_len - n_len) + 1U;
-    while (p < end) {
-        const char *hit = static_cast<const char *>(memchr(p, needle[0], (size_t)(end - p)));
-        if (!hit) return nullptr;
-        if (memcmp(hit, needle, n_len) == 0) return hit;
-        p = hit + 1;
-    }
-    return nullptr;
-}
-
 static const char *skip_ws(const char *p, const char *end) {
     while (p < end && (*p == ' ' || *p == '\t')) p++;
     return p;
-}
-
-static const char *advance_json_str(const char *p, const char *end) {
-    p++;
-    while (p < end) {
-        if (*p == '\\' && (p + 1) < end) { p += 2; continue; }
-        if (*p == '"') return p + 1;
-        p++;
-    }
-    return end;
-}
-
-static bool find_object_bounds(const char *after_colon, const char *end,
-                               const char **obj_start, const char **obj_end) {
-    const char *p = skip_ws(after_colon, end);
-    if (p >= end || *p != '{') return false;
-    const char *start = p++;
-    int depth = 1;
-    while (p < end && depth > 0) {
-        if (*p == '"') { p = advance_json_str(p, end); continue; }
-        if (*p == '{') depth++;
-        else if (*p == '}') depth--;
-        p++;
-    }
-    if (depth != 0) return false;
-    *obj_start = start;
-    *obj_end = p;
-    return true;
 }
 
 static bool is_digit_ch(char c) {
@@ -425,27 +383,12 @@ static bool has_array_delim(const char *p, const char *end) {
     return p < end && (*p == ',' || *p == ']');
 }
 
-static bool parse_u16_bounded(const char **pp, const char *end, uint16_t max_val,
-                              uint16_t *out) {
-    const char *p = *pp;
-    if (p >= end || !is_digit_ch(*p)) return false;
-    uint32_t acc = 0UL;
-    uint8_t digits = 0U;
-    while (p < end && is_digit_ch(*p)) {
-        acc = acc * 10UL + (uint8_t)(*p++ - '0');
-        if (++digits > 5U || acc > (uint32_t)max_val) return false;
-    }
-    *pp = p;
-    *out = (uint16_t)acc;
-    return true;
-}
-
 static bool extract_probe_r1(const char *prb_start, const char *prb_end, uint16_t *r1_out) {
-    const char *rk = find_subseq(prb_start, (size_t)(prb_end - prb_start), "\"r\":[", 5U);
+    const char *rk = leo_find_subseq(prb_start, (size_t)(prb_end - prb_start), "\"r\":[", 5U);
     if (!rk) return false;
     const char *p = skip_ws(rk + 5U, prb_end);
     uint16_t val = 0U;
-    if (!parse_u16_bounded(&p, prb_end, 65535U, &val)) return false;
+    if (!leo_parse_u16_bounded(&p, prb_end, 65535U, &val)) return false;
     if (!has_array_delim(p, prb_end)) return false;
     *r1_out = val;
     return true;
@@ -471,7 +414,7 @@ static bool parse_signed_temp_c100(const char *p, const char *end, int16_t *out)
     if (neg) p++;
     uint16_t whole = 0U;
     uint8_t frac = 0U;
-    if (!parse_u16_bounded(&p, end, 125U, &whole)) return false;
+    if (!leo_parse_u16_bounded(&p, end, 125U, &whole)) return false;
     if (!parse_temp_frac(&p, end, &frac)) return false;
     if (!has_array_delim(p, end)) return false;
     int32_t mag = (int32_t)whole * 100L + (int32_t)frac;
@@ -480,15 +423,15 @@ static bool parse_signed_temp_c100(const char *p, const char *end, int16_t *out)
 }
 
 static bool extract_water_temp_c100(const char *jsonl, const char *end, int16_t *t_out) {
-    const char *ds = find_subseq(jsonl, (size_t)(end - jsonl), "\"ds18b20\":", 10U);
+    const char *ds = leo_find_subseq(jsonl, (size_t)(end - jsonl), "\"ds18b20\":", 10U);
     const char *ds_s = nullptr, *ds_e = nullptr;
-    if (!ds || !find_object_bounds(ds + 10U, end, &ds_s, &ds_e)) return false;
+    if (!ds || !leo_find_object_bounds(ds + 10U, end, &ds_s, &ds_e)) return false;
 
-    const char *wt = find_subseq(ds_s, (size_t)(ds_e - ds_s), "\"water\":", 8U);
+    const char *wt = leo_find_subseq(ds_s, (size_t)(ds_e - ds_s), "\"water\":", 8U);
     const char *wt_s = nullptr, *wt_e = nullptr;
-    if (!wt || !find_object_bounds(wt + 8U, ds_e, &wt_s, &wt_e)) return false;
+    if (!wt || !leo_find_object_bounds(wt + 8U, ds_e, &wt_s, &wt_e)) return false;
 
-    const char *tk = find_subseq(wt_s, (size_t)(wt_e - wt_s), "\"t\":", 4U);
+    const char *tk = leo_find_subseq(wt_s, (size_t)(wt_e - wt_s), "\"t\":", 4U);
     if (!tk) return false;
     const char *p = skip_ws(tk + 4U, wt_e);
     if (p >= wt_e || *p != '[') return false;
@@ -519,7 +462,7 @@ static void splice_tds_into_probes(const char *prb_start, const char *prb_end,
                                    uint16_t buf_cap, uint16_t live, uint16_t avg,
                                    uint16_t st_min, uint16_t st_max) {
     uint16_t len = *len_io;
-    const char *tds_null = find_subseq(prb_start, (size_t)(prb_end - prb_start), ",\"tds\":null", 11U);
+    const char *tds_null = leo_find_subseq(prb_start, (size_t)(prb_end - prb_start), ",\"tds\":null", 11U);
     if (!tds_null) return;
 
     char rep[36];
@@ -539,9 +482,9 @@ static void splice_tds_into_probes(const char *prb_start, const char *prb_end,
 static bool extract_frame_inputs(tds_mgr_t *ctx, const char *jsonl, const char *end,
                                  const char **prb_s_out, const char **prb_e_out,
                                  uint16_t *r1_out, int16_t *t_out) {
-    const char *prb = find_subseq(jsonl, (size_t)(end - jsonl), "\"probes\":", 9U);
+    const char *prb = leo_find_subseq(jsonl, (size_t)(end - jsonl), "\"probes\":", 9U);
     const char *prb_s = nullptr, *prb_e = nullptr;
-    bool has_obj = (prb != nullptr && find_object_bounds(prb + 9U, end, &prb_s, &prb_e));
+    bool has_obj = (prb != nullptr && leo_find_object_bounds(prb + 9U, end, &prb_s, &prb_e));
     *prb_s_out = prb_s;
     *prb_e_out = prb_e;
     ctx->last_r1_valid = (has_obj && extract_probe_r1(prb_s, prb_e, r1_out));

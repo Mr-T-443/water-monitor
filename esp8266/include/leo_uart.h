@@ -51,6 +51,14 @@ bool leo_uart_parse_wrom_str(const char *s, bool *use_default_out, uint8_t rom_o
 bool leo_uart_has_pending_tx(const leo_uart_t *ctx);
 bool leo_uart_consume_rx_pulse(leo_uart_t *ctx);
 
+/* Shared bounded JSON scan helpers reused by tds_mgr to minimize ESP-07 flash footprint */
+const char *leo_find_subseq(const char *hay, size_t hay_len,
+                            const char *needle, size_t n_len);
+bool        leo_find_object_bounds(const char *after_colon, const char *end,
+                                   const char **obj_start, const char **obj_end);
+bool        leo_parse_u16_bounded(const char **p, const char *end,
+                                  uint16_t max_val, uint16_t *out);
+
 #ifndef UNIT_TEST_HOST
 void leo_uart_hw_init(leo_uart_t *ctx);
 void leo_uart_poll(leo_uart_t *ctx, uint32_t now_ms, bool epoch_valid,

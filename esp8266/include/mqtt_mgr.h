@@ -84,6 +84,14 @@ typedef struct {
 } mqtt_cfg_patch_t;
 
 typedef struct {
+    uint16_t ring[5];
+    uint8_t  idx;
+    uint8_t  cnt;
+    uint16_t filtered;
+    uint32_t last_sample_ms;
+} esp_adc_filter_t;
+
+typedef struct {
     mqtt_state_t         state;
     uint8_t              broker_idx;
     uint8_t              drain_rr;
@@ -102,6 +110,8 @@ typedef struct {
     bool                 mac_pub_pending;
     bool                 status_sent_once;
     bool                 cmd_restart_pending;
+    bool                 cmd_reboot_esp_pending;
+    bool                 cmd_reboot_all_pending;
     bool                 cmd_tds_cal_pending;
     bool                 cmd_tds_cal_has_temp;
     bool                 cmd_tds_reset_pending;
@@ -124,6 +134,8 @@ uint8_t mqtt_next_broker_idx(uint8_t current_idx);
 const char *mqtt_broker_host(uint8_t idx);
 bool mqtt_parse_ipv4_literal(const char *str, uint32_t *ip_be_out);
 bool mqtt_payload_has_reboot_cmd(const uint8_t *data, size_t len);
+bool mqtt_payload_has_reboot_esp_cmd(const uint8_t *data, size_t len);
+bool mqtt_payload_has_reboot_all_cmd(const uint8_t *data, size_t len);
 bool mqtt_payload_has_tds_reset_cmd(const uint8_t *data, size_t len);
 bool mqtt_parse_tds_cal_cmd(const uint8_t *data, size_t len, uint16_t *ppm_out,
                             bool *has_temp_out, int16_t *temp_c100_out);
@@ -137,7 +149,11 @@ size_t mqtt_format_mac_jsonl(char *out, size_t cap, const uint8_t mac[6], uint32
 size_t mqtt_format_esp_telemetry_jsonl(char *out, size_t cap, uint32_t epoch_s,
                                        const uint8_t ip[4], int rssi, uint32_t uptime_s,
                                        uint32_t free_ram, unsigned el,
-                                       const wifi_mgr_t *wifi, const espnow_tx_t *en);
+                                       const wifi_mgr_t *wifi, const espnow_tx_t *en,
+                                       uint16_t adc_val = 0U);
+
+void     esp_adc_filter_init(esp_adc_filter_t *f, uint32_t now_ms);
+uint16_t esp_adc_filter_push(esp_adc_filter_t *f, uint16_t raw_adc);
 
 bool mqtt_leo_outbox_push(mqtt_leo_outbox_t *box, const char *jsonl, uint16_t len);
 mqtt_leo_slot_t *mqtt_leo_outbox_peek(mqtt_leo_outbox_t *box);
@@ -158,6 +174,8 @@ uint32_t mqtt_mgr_enqueue_watlvl(mqtt_mgr_t *ctx, const watlvl_sample_t *sample,
 bool mqtt_mgr_enqueue_esp8266(mqtt_mgr_t *ctx, const char *jsonl, uint16_t len);
 bool mqtt_mgr_is_connected(const mqtt_mgr_t *ctx);
 bool mqtt_mgr_consume_reboot_cmd(mqtt_mgr_t *ctx);
+bool mqtt_mgr_consume_reboot_esp_cmd(mqtt_mgr_t *ctx);
+bool mqtt_mgr_consume_reboot_all_cmd(mqtt_mgr_t *ctx);
 bool mqtt_mgr_consume_tds_cal_cmd(mqtt_mgr_t *ctx, uint16_t *ppm_out,
                                   bool *has_temp_out, int16_t *temp_c100_out);
 bool mqtt_mgr_consume_tds_reset_cmd(mqtt_mgr_t *ctx);
@@ -169,7 +187,7 @@ bool mqtt_mgr_consume_peer_mac(mqtt_mgr_t *ctx, uint8_t mac_out[6]);
 #ifndef UNIT_TEST_HOST
 void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, uint64_t uptime_ms,
                    bool wifi_connected, bool ota_busy,
-                   const wifi_mgr_t *wifi, const espnow_tx_t *en);
+                   const wifi_mgr_t *wifi, const espnow_tx_t *en, uint16_t adc_val = 0U);
 void mqtt_mgr_shutdown(mqtt_mgr_t *ctx);
 #endif
 

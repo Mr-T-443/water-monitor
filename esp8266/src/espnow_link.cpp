@@ -79,15 +79,32 @@ uint16_t espnow_us_to_0p1ms(uint32_t rtt_us) {
 }
 
 void espnow_pack_watlvl(watlvl_espnow_pkt_t *pkt, uint32_t seq,
-                        uint32_t epoch_s, uint8_t level, bool mqtt_ok) {
+                        uint32_t epoch_s, uint8_t level, bool mqtt_ok,
+                        bool has_wlvl, bool has_ulvl, uint8_t ulvl) {
     if (!pkt) return;
+    uint8_t flags = mqtt_ok ? ESPNOW_FLAG_MQTT_OK : 0U;
+    if (!has_wlvl) flags = static_cast<uint8_t>(flags | ESPNOW_FLAG_WLVL_NULL);
+    if (has_ulvl) {
+        uint8_t u = (ulvl <= 5U) ? ulvl : 5U;
+        flags = static_cast<uint8_t>(flags | ESPNOW_FLAG_ULVL_OK | (u << ESPNOW_ULVL_SHIFT));
+    }
     pkt->magic   = ESPNOW_PKT_MAGIC;
     pkt->seq     = seq;
     pkt->epoch_s = epoch_s;
-    pkt->level   = (level <= 5U) ? level : 5U;
-    pkt->flags   = mqtt_ok ? ESPNOW_FLAG_MQTT_OK : 0U;
+    pkt->level   = (has_wlvl && level <= 5U) ? level : (has_wlvl ? 5U : 0U);
+    pkt->flags   = flags;
     pkt->crc16   = espnow_crc16(reinterpret_cast<const uint8_t *>(pkt),
                                 sizeof(*pkt) - sizeof(pkt->crc16));
+}
+
+static bool validate_watlvl_pkt(const watlvl_espnow_pkt_t *tmp) {
+    if (tmp->magic != ESPNOW_PKT_MAGIC) return false;
+    bool has_wlvl = (tmp->flags & ESPNOW_FLAG_WLVL_NULL) == 0U;
+    bool has_ulvl = (tmp->flags & ESPNOW_FLAG_ULVL_OK) != 0U;
+    if (!has_wlvl && !has_ulvl) return false;
+    if (has_wlvl && tmp->level > 5U) return false;
+    uint8_t ulvl = static_cast<uint8_t>((tmp->flags & ESPNOW_ULVL_MASK) >> ESPNOW_ULVL_SHIFT);
+    return !has_ulvl || ulvl <= 5U;
 }
 
 bool espnow_unpack_watlvl(const uint8_t *buf, size_t len,
@@ -95,7 +112,7 @@ bool espnow_unpack_watlvl(const uint8_t *buf, size_t len,
     if (!buf || !out || len != sizeof(watlvl_espnow_pkt_t)) return false;
     watlvl_espnow_pkt_t tmp;
     memcpy(&tmp, buf, sizeof(tmp));
-    if (tmp.magic != ESPNOW_PKT_MAGIC || tmp.level > 5U) return false;
+    if (!validate_watlvl_pkt(&tmp)) return false;
     uint16_t calc = espnow_crc16(reinterpret_cast<const uint8_t *>(&tmp),
                                  sizeof(tmp) - sizeof(tmp.crc16));
     if (calc != tmp.crc16) return false;
@@ -381,15 +398,17 @@ void espnow_tx_poll(espnow_tx_t *ctx, uint32_t now_ms, bool ota_busy, bool wifi_
 }
 
 bool espnow_tx_send_watlvl(espnow_tx_t *ctx, uint32_t seq, uint32_t epoch_s,
-                           uint8_t level, bool mqtt_ok) {
+                           uint8_t level, bool mqtt_ok,
+                           bool has_wlvl, bool has_ulvl, uint8_t ulvl) {
 #if ESPNOW_ENABLED
     if (!ctx || !ctx->configured || !ctx->ready || !ctx->peer_added) return false;
     watlvl_espnow_pkt_t pkt;
-    espnow_pack_watlvl(&pkt, seq, epoch_s, level, mqtt_ok);
+    espnow_pack_watlvl(&pkt, seq, epoch_s, level, mqtt_ok, has_wlvl, has_ulvl, ulvl);
     return esp_now_send(ctx->peer_mac, reinterpret_cast<uint8_t *>(&pkt),
                         (int)sizeof(pkt)) == 0;
 #else
     (void)ctx; (void)seq; (void)epoch_s; (void)level; (void)mqtt_ok;
+    (void)has_wlvl; (void)has_ulvl; (void)ulvl;
     return false;
 #endif
 }

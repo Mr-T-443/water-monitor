@@ -17,6 +17,13 @@
 #define snprintf_P snprintf
 #endif
 
+static_assert((MQTT_LEO_OUTBOX_SLOTS & (MQTT_LEO_OUTBOX_SLOTS - 1U)) == 0U,
+              "MQTT_LEO_OUTBOX_SLOTS must be power of 2");
+static_assert((MQTT_WATLVL_OUTBOX_SLOTS & (MQTT_WATLVL_OUTBOX_SLOTS - 1U)) == 0U,
+              "MQTT_WATLVL_OUTBOX_SLOTS must be power of 2");
+static_assert((MQTT_ESP_OUTBOX_SLOTS & (MQTT_ESP_OUTBOX_SLOTS - 1U)) == 0U,
+              "MQTT_ESP_OUTBOX_SLOTS must be power of 2");
+
 static const char *const kBrokerHosts[MQTT_BROKER_COUNT] = {
     MQTT_BROKER_1,
     MQTT_BROKER_2,
@@ -131,6 +138,14 @@ static bool payload_has_exact_cmd(const uint8_t *data, size_t len,
 
 bool mqtt_payload_has_reboot_cmd(const uint8_t *data, size_t len) {
     return payload_has_exact_cmd(data, len, "\"re" "boot\"", 8U);
+}
+
+bool mqtt_payload_has_reboot_esp_cmd(const uint8_t *data, size_t len) {
+    return payload_has_exact_cmd(data, len, "\"re" "boot_esp\"", 12U);
+}
+
+bool mqtt_payload_has_reboot_all_cmd(const uint8_t *data, size_t len) {
+    return payload_has_exact_cmd(data, len, "\"re" "boot_all\"", 12U);
 }
 
 bool mqtt_payload_has_tds_reset_cmd(const uint8_t *data, size_t len) {
@@ -378,13 +393,14 @@ typedef struct {
 } outbox_ring_t;
 
 static uint8_t outbox_alloc_slot(outbox_ring_t ring) {
+    uint8_t mask = static_cast<uint8_t>(ring.cap - 1U);
     if (*ring.count >= ring.cap) {
-        *ring.tail = (uint8_t)((*ring.tail + 1U) % ring.cap);
+        *ring.tail = static_cast<uint8_t>((*ring.tail + 1U) & mask);
         (*ring.count)--;
         (*ring.dropped)++;
     }
     uint8_t idx = *ring.head;
-    *ring.head = (uint8_t)((idx + 1U) % ring.cap);
+    *ring.head = static_cast<uint8_t>((idx + 1U) & mask);
     (*ring.count)++;
     return idx;
 }
@@ -401,7 +417,7 @@ static uint8_t outbox_push_raw(outbox_ring_t ring, char *dst_base, size_t slot_s
 
 static void outbox_pop_raw(uint8_t *tail, uint8_t *count, uint8_t cap) {
     if (*count == 0U) return;
-    *tail = (uint8_t)((*tail + 1U) % cap);
+    *tail = static_cast<uint8_t>((*tail + 1U) & (cap - 1U));
     (*count)--;
 }
 
@@ -512,6 +528,18 @@ bool mqtt_mgr_consume_reboot_cmd(mqtt_mgr_t *ctx) {
     return true;
 }
 
+bool mqtt_mgr_consume_reboot_esp_cmd(mqtt_mgr_t *ctx) {
+    if (!ctx || !ctx->cmd_reboot_esp_pending) return false;
+    ctx->cmd_reboot_esp_pending = false;
+    return true;
+}
+
+bool mqtt_mgr_consume_reboot_all_cmd(mqtt_mgr_t *ctx) {
+    if (!ctx || !ctx->cmd_reboot_all_pending) return false;
+    ctx->cmd_reboot_all_pending = false;
+    return true;
+}
+
 bool mqtt_mgr_consume_tds_cal_cmd(mqtt_mgr_t *ctx, uint16_t *ppm_out,
                                   bool *has_temp_out, int16_t *temp_c100_out) {
     if (!ctx || !ctx->cmd_tds_cal_pending) return false;
@@ -551,28 +579,69 @@ bool mqtt_mgr_consume_peer_mac(mqtt_mgr_t *ctx, uint8_t mac_out[6]) {
     return true;
 }
 
+void esp_adc_filter_init(esp_adc_filter_t *f, uint32_t now_ms) {
+    if (!f) return;
+    memset(f, 0, sizeof(*f));
+    f->last_sample_ms = now_ms;
+}
+
+uint16_t esp_adc_filter_push(esp_adc_filter_t *f, uint16_t raw_adc) {
+    if (!f) return 0U;
+    if (raw_adc > 1023U) raw_adc = 1023U;
+    f->ring[f->idx] = raw_adc;
+    f->idx = static_cast<uint8_t>((f->idx + 1U) % 5U);
+    if (f->cnt < 5U) f->cnt++;
+
+    uint16_t s[5];
+    for (uint8_t i = 0U; i < f->cnt; i++) s[i] = f->ring[i];
+    for (uint8_t i = 1U; i < f->cnt; i++) {
+        uint16_t key = s[i];
+        uint8_t j = i;
+        while (j > 0U && s[j - 1U] > key) {
+            s[j] = s[j - 1U];
+            j--;
+        }
+        s[j] = key;
+    }
+    f->filtered = s[f->cnt >> 1];
+    return f->filtered;
+}
+
 static void fmt_opt_0p1ms(char *dst, size_t cap, bool valid, uint16_t tenths) {
     if (cap < 5U) return;
-    if (valid) {
-        snprintf_P(dst, cap, PSTR("%u.%u"),
-                   static_cast<unsigned>(tenths / 10U),
-                   static_cast<unsigned>(tenths % 10U));
-    } else {
+    if (!valid || cap < 8U) {
         memcpy(dst, "null", 5U);
+        return;
     }
+    uint16_t whole = static_cast<uint16_t>(tenths / 10U);
+    char tmp[6];
+    uint8_t n = 0U;
+    do {
+        tmp[n++] = static_cast<char>('0' + (whole % 10U));
+        whole = static_cast<uint16_t>(whole / 10U);
+    } while (whole != 0U);
+    size_t pos = 0U;
+    for (uint8_t i = 0U; i < n; i++) dst[pos++] = tmp[n - 1U - i];
+    dst[pos++] = '.';
+    dst[pos++] = static_cast<char>('0' + (tenths % 10U));
+    dst[pos] = '\0';
 }
 
 static const char kEspTelFmt[] PROGMEM =
     "{\"ep\":%lu,\"host\":\"%s.local\",\"ip\":\"%u.%u.%u.%u\",\"rssi\":%d,"
-    "\"gw_ms\":%s,\"up\":%lu,\"mem\":[%lu,%lu],\"el\":%u,\"en_rtt\":%s}\n";
+    "\"gw_ms\":%s,\"up\":%lu,\"rbt\":%lu,\"adc\":%u,\"mem\":[%lu,%lu],\"el\":%u,\"en_rtt\":%s}\n";
 
 size_t mqtt_format_esp_telemetry_jsonl(char *out, size_t cap, uint32_t epoch_s,
                                        const uint8_t ip[4], int rssi, uint32_t uptime_s,
                                        uint32_t free_ram, unsigned el,
-                                       const wifi_mgr_t *wifi, const espnow_tx_t *en) {
+                                       const wifi_mgr_t *wifi, const espnow_tx_t *en,
+                                       uint16_t adc_val) {
     if (!out || cap == 0U || !ip) return 0U;
     uint32_t used_ram = (ESP_DRAM_TOTAL_BYTES > free_ram)
         ? (ESP_DRAM_TOTAL_BYTES - free_ram) : 0UL;
+    uint32_t rem_rbt = (uptime_s < ESP_REBOOT_UPTIME_S)
+        ? (ESP_REBOOT_UPTIME_S - uptime_s) : 0UL;
+    if (adc_val > 1023U) adc_val = 1023U;
     uint16_t gw_rtt = 0U, en_rtt = 0U;
     bool gw_ok = wifi_mgr_gw_rtt_0p1ms(wifi, &gw_rtt);
     bool en_ok = espnow_tx_rtt_0p1ms(en, &en_rtt);
@@ -587,6 +656,8 @@ size_t mqtt_format_esp_telemetry_jsonl(char *out, size_t cap, uint32_t epoch_s,
                        rssi,
                        gw_s,
                        (unsigned long)uptime_s,
+                       (unsigned long)rem_rbt,
+                       (unsigned)adc_val,
                        (unsigned long)used_ram,
                        (unsigned long)free_ram,
                        el,
@@ -666,6 +737,13 @@ static void dispatch_wrom_cmd(mqtt_mgr_t *ctx, const char *buf, size_t len) {
     ctx->cmd_wrom_pending = true;
 }
 
+static bool dispatch_reboot_cmds(mqtt_mgr_t *ctx, const char *cmd) {
+    if (cmd_token_eq(cmd, "\"re" "boot\"", 8U)) { ctx->cmd_restart_pending = true; return true; }
+    if (cmd_token_eq(cmd, "\"re" "boot_esp\"", 12U)) { ctx->cmd_reboot_esp_pending = true; return true; }
+    if (cmd_token_eq(cmd, "\"re" "boot_all\"", 12U)) { ctx->cmd_reboot_all_pending = true; return true; }
+    return false;
+}
+
 static void dispatch_cmd_json(mqtt_mgr_t *ctx, const char *buf, size_t len) {
     const char *cmd = find_top_level_val(buf, "\"cmd\"");
     if (!cmd) return;
@@ -678,8 +756,8 @@ static void dispatch_cmd_json(mqtt_mgr_t *ctx, const char *buf, size_t len) {
         return;
     }
     if (len > 128U) return;
-    if (cmd_token_eq(cmd, "\"re" "boot\"", 8U)) ctx->cmd_restart_pending = true;
-    else if (cmd_token_eq(cmd, "\"tds_reset\"", 11U)) ctx->cmd_tds_reset_pending = true;
+    if (dispatch_reboot_cmds(ctx, cmd)) return;
+    if (cmd_token_eq(cmd, "\"tds_reset\"", 11U)) ctx->cmd_tds_reset_pending = true;
     else if (cmd_token_eq(cmd, "\"tds_cal\"", 9U)) dispatch_tds_cal_cmd(ctx, buf);
     else if (cmd_token_eq(cmd, "\"wrom\"", 6U)) dispatch_wrom_cmd(ctx, buf, len);
 }
@@ -782,7 +860,8 @@ static bool esp_telemetry_due(const mqtt_mgr_t *ctx, uint32_t now_ms) {
 
 static void mqtt_queue_esp_telemetry(mqtt_mgr_t *ctx, uint32_t now_ms,
                                      const wifi_mgr_t *wifi,
-                                     const espnow_tx_t *en) {
+                                     const espnow_tx_t *en,
+                                     uint16_t adc_val) {
     if (!esp_telemetry_due(ctx, now_ms)) return;
 
     uint32_t epoch_s = 0U;
@@ -796,7 +875,7 @@ static void mqtt_queue_esp_telemetry(mqtt_mgr_t *ctx, uint32_t now_ms,
     char buf[MQTT_ESP_PAYLOAD_MAX];
     size_t n = mqtt_format_esp_telemetry_jsonl(buf, sizeof(buf), ep_val, ip,
                                                (int)WiFi.RSSI(), up_s, free_ram,
-                                               el, wifi, en);
+                                               el, wifi, en, adc_val);
     if (n > 0U && mqtt_esp_outbox_push(&ctx->esp_outbox, buf, static_cast<uint16_t>(n))) {
         ctx->status_sent_once = true;
         ctx->last_status_ms = now_ms;
@@ -911,7 +990,8 @@ static void poll_mqtt_connecting(mqtt_mgr_t *ctx, uint32_t now_ms) {
 }
 
 static void poll_mqtt_connected(mqtt_mgr_t *ctx, uint32_t now_ms, bool ota_busy,
-                                const wifi_mgr_t *wifi, const espnow_tx_t *en) {
+                                const wifi_mgr_t *wifi, const espnow_tx_t *en,
+                                uint16_t adc_val) {
     if (!g_mqtt.connected()) {
         mqtt_handle_failover(ctx, now_ms);
         return;
@@ -919,13 +999,14 @@ static void poll_mqtt_connected(mqtt_mgr_t *ctx, uint32_t now_ms, bool ota_busy,
     if (!ctx->sub_cmd_ok) ctx->sub_cmd_ok = (g_mqtt.subscribe(MQTT_TOPIC_CMD, 0) > 0U);
     if (!ctx->sub_mac_ok) ctx->sub_mac_ok = (g_mqtt.subscribe(MQTT_TOPIC_PUMP_MAC, 0) > 0U);
     if (!ota_busy) {
-        mqtt_queue_esp_telemetry(ctx, now_ms, wifi, en);
+        mqtt_queue_esp_telemetry(ctx, now_ms, wifi, en, adc_val);
         mqtt_drain_outboxes(ctx, now_ms, en);
     }
 }
 
 static void poll_mqtt_state(mqtt_mgr_t *ctx, uint32_t now_ms, bool ota_busy,
-                            const wifi_mgr_t *wifi, const espnow_tx_t *en) {
+                            const wifi_mgr_t *wifi, const espnow_tx_t *en,
+                            uint16_t adc_val) {
     switch (ctx->state) {
         case MQTT_ST_IDLE:
             if (!ota_busy && g_mqtt.disconnected()) mqtt_start_broker_attempt(ctx, now_ms);
@@ -937,7 +1018,7 @@ static void poll_mqtt_state(mqtt_mgr_t *ctx, uint32_t now_ms, bool ota_busy,
             poll_mqtt_connecting(ctx, now_ms);
             break;
         case MQTT_ST_CONNECTED:
-            poll_mqtt_connected(ctx, now_ms, ota_busy, wifi, en);
+            poll_mqtt_connected(ctx, now_ms, ota_busy, wifi, en, adc_val);
             break;
         case MQTT_ST_BACKOFF:
         default:
@@ -950,7 +1031,8 @@ static void poll_mqtt_state(mqtt_mgr_t *ctx, uint32_t now_ms, bool ota_busy,
 
 void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, uint64_t uptime_ms,
                    bool wifi_connected, bool ota_busy,
-                   const wifi_mgr_t *wifi, const espnow_tx_t *en) {
+                   const wifi_mgr_t *wifi, const espnow_tx_t *en,
+                   uint16_t adc_val) {
     (void)now_ms;
     if (!ctx) return;
     ctx->uptime_ms = uptime_ms;
@@ -968,7 +1050,7 @@ void mqtt_mgr_poll(mqtt_mgr_t *ctx, uint32_t now_ms, uint64_t uptime_ms,
     }
 
     g_mqtt.loop();
-    poll_mqtt_state(ctx, millis(), ota_busy, wifi, en);
+    poll_mqtt_state(ctx, millis(), ota_busy, wifi, en, adc_val);
 }
 
 void mqtt_mgr_shutdown(mqtt_mgr_t *ctx) {

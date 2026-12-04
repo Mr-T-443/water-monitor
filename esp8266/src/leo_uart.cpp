@@ -92,8 +92,8 @@ static const char *skip_ws_bounded(const char *p, const char *end) {
     return p;
 }
 
-static const char *find_subseq(const char *hay, size_t hay_len,
-                               const char *needle, size_t n_len) {
+const char *leo_find_subseq(const char *hay, size_t hay_len,
+                            const char *needle, size_t n_len) {
     if (!hay || !needle || n_len == 0U || hay_len < n_len) return nullptr;
     const char *p = hay;
     const char *end = hay + (hay_len - n_len) + 1U;
@@ -106,8 +106,8 @@ static const char *find_subseq(const char *hay, size_t hay_len,
     return nullptr;
 }
 
-static bool parse_u16_bounded(const char **p, const char *end,
-                              uint16_t max_val, uint16_t *out) {
+bool leo_parse_u16_bounded(const char **p, const char *end,
+                           uint16_t max_val, uint16_t *out) {
     const char *cur = *p;
     if (cur >= end || *cur < '0' || *cur > '9') return false;
     uint32_t val = 0UL;
@@ -129,7 +129,7 @@ static bool parse_adc_token(const char **p, const char *end, int16_t *adc_out) {
         return true;
     }
     uint16_t raw = 0U;
-    if (!parse_u16_bounded(&cur, end, 1023U, &raw)) return false;
+    if (!leo_parse_u16_bounded(&cur, end, 1023U, &raw)) return false;
     *p = cur;
     *adc_out = (int16_t)raw;
     return true;
@@ -171,8 +171,8 @@ static const char *advance_json_str(const char *p, const char *end) {
     return end;
 }
 
-static bool find_object_bounds(const char *after_colon, const char *end,
-                               const char **obj_start, const char **obj_end) {
+bool leo_find_object_bounds(const char *after_colon, const char *end,
+                            const char **obj_start, const char **obj_end) {
     const char *p = skip_ws_bounded(after_colon, end);
     if (p >= end || *p != '{') return false;
     const char *start = p++;
@@ -228,10 +228,10 @@ static bool extract_probes_wlvl(leo_uart_t *ctx, const char *jsonl,
                                 const char *end, uint16_t wet_on_adc,
                                 uint16_t wet_off_adc, bool *has_wlvl, uint8_t *wlvl) {
     *has_wlvl = false;
-    const char *prb = find_subseq(jsonl, (size_t)(end - jsonl), "\"probes\":", 9U);
+    const char *prb = leo_find_subseq(jsonl, (size_t)(end - jsonl), "\"probes\":", 9U);
     const char *prb_s = nullptr, *prb_e = nullptr;
-    if (!prb || !find_object_bounds(prb + 9U, end, &prb_s, &prb_e)) return false;
-    const char *adc_key = find_subseq(prb_s, (size_t)(prb_e - prb_s), "\"adc\":", 6U);
+    if (!prb || !leo_find_object_bounds(prb + 9U, end, &prb_s, &prb_e)) return false;
+    const char *adc_key = leo_find_subseq(prb_s, (size_t)(prb_e - prb_s), "\"adc\":", 6U);
     if (!adc_key) return false;
 
     int16_t adc[PROBE_LEVEL_COUNT];
@@ -247,7 +247,7 @@ static bool is_json_null(const char *p, const char *end) {
 static bool parse_first_u16_array_elem(const char *p, const char *end, uint16_t *out) {
     if (p >= end || *p != '[') return false;
     p = skip_ws_bounded(p + 1, end);
-    if (!parse_u16_bounded(&p, end, 65535U, out)) return false;
+    if (!leo_parse_u16_bounded(&p, end, 65535U, out)) return false;
     p = skip_ws_bounded(p, end);
     return (p < end) && (*p == ',' || *p == ']');
 }
@@ -255,10 +255,10 @@ static bool parse_first_u16_array_elem(const char *p, const char *end, uint16_t 
 static bool extract_usonic_mm(const char *jsonl, const char *end,
                               bool *has_mm, uint16_t *mm_out) {
     *has_mm = false;
-    const char *us = find_subseq(jsonl, (size_t)(end - jsonl), "\"usonic\":", 9U);
+    const char *us = leo_find_subseq(jsonl, (size_t)(end - jsonl), "\"usonic\":", 9U);
     const char *us_s = nullptr, *us_e = nullptr;
-    if (!us || !find_object_bounds(us + 9U, end, &us_s, &us_e)) return false;
-    const char *mm_key = find_subseq(us_s, (size_t)(us_e - us_s), "\"mm\":", 5U);
+    if (!us || !leo_find_object_bounds(us + 9U, end, &us_s, &us_e)) return false;
+    const char *mm_key = leo_find_subseq(us_s, (size_t)(us_e - us_s), "\"mm\":", 5U);
     if (!mm_key) return false;
 
     const char *p = skip_ws_bounded(mm_key + 5U, us_e);
@@ -317,7 +317,7 @@ static bool is_valid_json_line(const char *line, uint16_t len) {
         if (!json_brace_step(*p, &depth, (p + 1) == end)) return false;
         p++;
     }
-    return depth == 0 && find_subseq(line, len, "\"ep\":", 5U) != nullptr;
+    return depth == 0 && leo_find_subseq(line, len, "\"ep\":", 5U) != nullptr;
 }
 
 static bool commit_rx_line(leo_uart_t *ctx) {
