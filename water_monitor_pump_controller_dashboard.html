@@ -992,7 +992,7 @@
             <div class="relay-indicator">
               <div id="pumpRelayLamp" class="relay-lamp"></div>
               <div>
-                <div style="font-size:11px; color:var(--text-secondary); font-weight:600;">DC SSR (GPIO5)</div>
+                <div id="pumpHwStage" style="font-size:11px; color:var(--text-secondary); font-weight:600;">100A SSR (GPIO5) + 30A Relay (GPIO4)</div>
                 <div id="pumpRelayText" class="mono" style="font-size:18px; font-weight:800;">--</div>
                 <div id="pumpReasonText" class="hint mono">Reason: -- &bull; Run: --</div>
               </div>
@@ -2415,9 +2415,13 @@
         }
 
         const isOn = d.pump === 1;
-        $("pumpRelayLamp").classList.toggle("on", isOn);
-        $("pumpRelayText").textContent = isOn ? "PUMP ON" : "PUMP OFF";
-        $("pumpRelayText").style.color = isOn ? "var(--accent-emerald)" : "var(--text-primary)";
+        const rseq = String(d.rseq || (isOn ? "on" : "off")).toUpperCase();
+        const ssrTxt = typeof d.ssr === "number" ? (d.ssr ? "ON" : "OFF") : (isOn ? "ON" : "OFF");
+        const rlyTxt = typeof d.rly === "number" ? (d.rly ? "ON" : "OFF") : (isOn ? "ON" : "OFF");
+        $("pumpRelayLamp").classList.toggle("on", d.ssr === 1 || (typeof d.ssr !== "number" && isOn));
+        $("pumpHwStage").textContent = `100A SSR (GPIO5): ${ssrTxt} • 30A Relay (GPIO4): ${rlyTxt}`;
+        $("pumpRelayText").textContent = rseq === "STARTING" ? "STARTING (2s)" : rseq === "STOPPING" ? "STOPPING (3s)" : (isOn ? "PUMP ON" : "PUMP OFF");
+        $("pumpRelayText").style.color = rseq === "ON" ? "var(--accent-emerald)" : (rseq === "STARTING" || rseq === "STOPPING") ? "var(--accent-amber)" : "var(--text-primary)";
         $("pumpReasonText").textContent = `Reason: ${String(d.reason || "none").toUpperCase()} • Run: ${fmtDurS(d.run_s)}`;
 
         const mode = String(d.mode || "--").toUpperCase();
