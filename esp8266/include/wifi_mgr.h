@@ -22,8 +22,8 @@ typedef struct {
     // Async non-blocking ICMP gateway ping diagnostics (0.1 ms units)
     uint32_t          last_ping_ms;
     uint32_t          ping_tx_ms;
-    uint32_t          ping_tx_us;
-    uint16_t          ping_seq;
+    volatile uint32_t ping_tx_us;
+    volatile uint16_t ping_seq;
     volatile uint8_t  ping_miss_streak;
     volatile bool     ping_inflight;
     volatile bool     gw_ping_ok;

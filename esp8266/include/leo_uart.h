@@ -7,6 +7,7 @@ typedef struct {
     char     rx_line[LEO_LINE_BUF_CAP];
     uint16_t rx_len;
     uint16_t last_frame_len;
+    uint32_t last_rx_byte_ms;
     bool     rx_overflow;
 
     uint32_t frames_ok;
@@ -54,6 +55,8 @@ bool leo_uart_consume_rx_pulse(leo_uart_t *ctx);
 /* Shared bounded JSON scan helpers reused by tds_mgr to minimize ESP-07 flash footprint */
 const char *leo_find_subseq(const char *hay, size_t hay_len,
                             const char *needle, size_t n_len);
+const char *leo_find_subseq_P(const char *hay, size_t hay_len,
+                              const char *needle_p, size_t n_len);
 bool        leo_find_object_bounds(const char *after_colon, const char *end,
                                    const char **obj_start, const char **obj_end);
 bool        leo_parse_u16_bounded(const char **p, const char *end,

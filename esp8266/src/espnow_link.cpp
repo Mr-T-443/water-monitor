@@ -215,6 +215,14 @@ bool espnow_tx_consume_hello(espnow_tx_t *ctx, uint8_t mac_out[6]) {
 #ifndef UNIT_TEST_HOST
 static espnow_tx_t *g_espnow_ctx = nullptr;
 
+static void record_espnow_tx_fail(espnow_tx_t *ctx) {
+    ctx->tx_fail++;
+    if (ctx->tx_fail_streak < 255U) ctx->tx_fail_streak++;
+    if (ctx->tx_fail_streak >= ESPNOW_FAIL_STREAK_MAX) {
+        ctx->link_alive = false;
+    }
+}
+
 static void on_espnow_sent(uint8_t *mac, uint8_t status) {
     (void)mac;
     if (!g_espnow_ctx) return;
@@ -224,11 +232,7 @@ static void on_espnow_sent(uint8_t *mac, uint8_t status) {
         g_espnow_ctx->link_alive = true;
         g_espnow_ctx->last_ack_ms = millis();
     } else {
-        g_espnow_ctx->tx_fail++;
-        if (g_espnow_ctx->tx_fail_streak < 255U) g_espnow_ctx->tx_fail_streak++;
-        if (g_espnow_ctx->tx_fail_streak >= ESPNOW_FAIL_STREAK_MAX) {
-            g_espnow_ctx->link_alive = false;
-        }
+        record_espnow_tx_fail(g_espnow_ctx);
     }
 }
 
@@ -386,6 +390,7 @@ static bool send_diag_pkt(espnow_tx_t *ctx, uint8_t kind, uint32_t token, uint32
     bool ok = esp_now_send(ctx->peer_mac, reinterpret_cast<uint8_t *>(&pkt),
                            static_cast<int>(sizeof(pkt))) == 0;
     if (ok) ctx->last_tx_ms = now_ms;
+    else record_espnow_tx_fail(ctx);
     return ok;
 }
 
@@ -417,7 +422,7 @@ static bool try_send_queued_watlvl(espnow_tx_t *ctx, uint32_t now_ms) {
     ctx->last_tx_ms = now_ms;
     if (esp_now_send(ctx->peer_mac, reinterpret_cast<uint8_t *>(&pkt),
                      static_cast<int>(sizeof(pkt))) != 0) {
-        ctx->tx_fail++;
+        record_espnow_tx_fail(ctx);
     }
     return true;
 }

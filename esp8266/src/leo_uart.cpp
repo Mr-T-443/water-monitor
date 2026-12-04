@@ -6,8 +6,13 @@
 #include <Arduino.h>
 #include <pgmspace.h>
 #else
+#define PROGMEM
 #define PSTR(s) (s)
 #define snprintf_P snprintf
+#define strcmp_P strcmp
+#define memcmp_P memcmp
+#define memcpy_P memcpy
+#define pgm_read_byte(addr) (*(const uint8_t *)(addr))
 #endif
 
 void leo_uart_state_init(leo_uart_t *ctx) {
@@ -50,7 +55,7 @@ static bool parse_hex_rom8(const char *s, uint8_t out[8]) {
 
 bool leo_uart_parse_wrom_str(const char *s, bool *use_default_out, uint8_t rom_out[8]) {
     if (!s || !use_default_out || !rom_out) return false;
-    if (strcmp(s, "default") == 0) {
+    if (strcmp_P(s, PSTR("default")) == 0) {
         *use_default_out = true;
         memset(rom_out, 0, 8U);
         return true;
@@ -106,6 +111,21 @@ const char *leo_find_subseq(const char *hay, size_t hay_len,
     return nullptr;
 }
 
+const char *leo_find_subseq_P(const char *hay, size_t hay_len,
+                              const char *needle_p, size_t n_len) {
+    if (!hay || !needle_p || n_len == 0U || hay_len < n_len) return nullptr;
+    const char first = static_cast<char>(pgm_read_byte(needle_p));
+    const char *p = hay;
+    const char *end = hay + (hay_len - n_len) + 1U;
+    while (p < end) {
+        const char *hit = static_cast<const char *>(memchr(p, first, (size_t)(end - p)));
+        if (!hit) return nullptr;
+        if (memcmp_P(hit, needle_p, n_len) == 0) return hit;
+        p = hit + 1;
+    }
+    return nullptr;
+}
+
 bool leo_parse_u16_bounded(const char **p, const char *end,
                            uint16_t max_val, uint16_t *out) {
     const char *cur = *p;
@@ -123,7 +143,7 @@ bool leo_parse_u16_bounded(const char **p, const char *end,
 
 static bool parse_adc_token(const char **p, const char *end, int16_t *adc_out) {
     const char *cur = skip_ws_bounded(*p, end);
-    if ((size_t)(end - cur) >= 4U && memcmp(cur, "null", 4U) == 0) {
+    if ((size_t)(end - cur) >= 4U && memcmp_P(cur, PSTR("null"), 4U) == 0) {
         *p = cur + 4;
         *adc_out = -1;
         return true;
@@ -229,10 +249,10 @@ static bool extract_probes_wlvl(leo_uart_t *ctx, const char *jsonl,
                                 const char *end, uint16_t wet_on_adc,
                                 uint16_t wet_off_adc, bool *has_wlvl, uint8_t *wlvl) {
     *has_wlvl = false;
-    const char *prb = leo_find_subseq(jsonl, (size_t)(end - jsonl), "\"probes\":", 9U);
+    const char *prb = leo_find_subseq_P(jsonl, (size_t)(end - jsonl), PSTR("\"probes\":"), 9U);
     const char *prb_s = nullptr, *prb_e = nullptr;
     if (!prb || !leo_find_object_bounds(prb + 9U, end, &prb_s, &prb_e)) return false;
-    const char *adc_key = leo_find_subseq(prb_s, (size_t)(prb_e - prb_s), "\"adc\":", 6U);
+    const char *adc_key = leo_find_subseq_P(prb_s, (size_t)(prb_e - prb_s), PSTR("\"adc\":"), 6U);
     if (!adc_key) return false;
 
     int16_t adc[PROBE_LEVEL_COUNT];
@@ -242,7 +262,7 @@ static bool extract_probes_wlvl(leo_uart_t *ctx, const char *jsonl,
 }
 
 static bool is_json_null(const char *p, const char *end) {
-    return (size_t)(end - p) >= 4U && memcmp(p, "null", 4U) == 0;
+    return (size_t)(end - p) >= 4U && memcmp_P(p, PSTR("null"), 4U) == 0;
 }
 
 static bool parse_first_u16_array_elem(const char *p, const char *end, uint16_t *out) {
@@ -256,10 +276,10 @@ static bool parse_first_u16_array_elem(const char *p, const char *end, uint16_t 
 static bool extract_usonic_mm(const char *jsonl, const char *end,
                               bool *has_mm, uint16_t *mm_out) {
     *has_mm = false;
-    const char *us = leo_find_subseq(jsonl, (size_t)(end - jsonl), "\"usonic\":", 9U);
+    const char *us = leo_find_subseq_P(jsonl, (size_t)(end - jsonl), PSTR("\"usonic\":"), 9U);
     const char *us_s = nullptr, *us_e = nullptr;
     if (!us || !leo_find_object_bounds(us + 9U, end, &us_s, &us_e)) return false;
-    const char *mm_key = leo_find_subseq(us_s, (size_t)(us_e - us_s), "\"mm\":", 5U);
+    const char *mm_key = leo_find_subseq_P(us_s, (size_t)(us_e - us_s), PSTR("\"mm\":"), 5U);
     if (!mm_key) return false;
 
     const char *p = skip_ws_bounded(mm_key + 5U, us_e);
@@ -318,7 +338,7 @@ static bool is_valid_json_line(const char *line, uint16_t len) {
         if (!json_brace_step(*p, &depth, (p + 1) == end)) return false;
         p++;
     }
-    return depth == 0 && leo_find_subseq(line, len, "\"ep\":", 5U) != nullptr;
+    return depth == 0 && leo_find_subseq_P(line, len, PSTR("\"ep\":"), 5U) != nullptr;
 }
 
 static bool commit_rx_line(leo_uart_t *ctx) {
@@ -344,9 +364,19 @@ static bool commit_rx_line(leo_uart_t *ctx) {
     return true;
 }
 
+static void expire_stale_partial_rx(leo_uart_t *ctx, uint32_t now_ms) {
+    if ((ctx->rx_len > 0U || ctx->rx_overflow) &&
+        elapsed_ms_safe(now_ms, ctx->last_rx_byte_ms) >= LEO_LINE_TIMEOUT_MS) {
+        ctx->rx_len = 0U;
+        ctx->rx_overflow = false;
+        ctx->frames_bad++;
+    }
+}
+
 bool leo_uart_feed_byte(leo_uart_t *ctx, char c, uint32_t now_ms) {
-    (void)now_ms;
     if (c == '\r') return false;
+    expire_stale_partial_rx(ctx, now_ms);
+    ctx->last_rx_byte_ms = now_ms;
     if (c == '\n') return commit_rx_line(ctx);
     uint8_t uc = static_cast<uint8_t>(c);
     if ((uc < 0x20U && uc != 0x09U) || uc > 0x7EU) {
@@ -363,9 +393,9 @@ bool leo_uart_feed_byte(leo_uart_t *ctx, char c, uint32_t now_ms) {
 }
 
 static size_t try_format_reboot_cmd(leo_uart_t *ctx, char *out_buf, size_t out_cap) {
-    static const char kCmdStr[] = "{\"cmd\":\"re" "boot\"}\n";
+    static const char kCmdStr[] PROGMEM = "{\"cmd\":\"re" "boot\"}\n";
     if (!ctx->restart_pending || out_cap < sizeof(kCmdStr)) return 0U;
-    memcpy(out_buf, kCmdStr, sizeof(kCmdStr));
+    memcpy_P(out_buf, kCmdStr, sizeof(kCmdStr));
     ctx->restart_pending = false;
     return sizeof(kCmdStr) - 1U;
 }
@@ -387,9 +417,9 @@ static size_t try_format_wrom_cmd(leo_uart_t *ctx, char *out_buf, size_t out_cap
     if (!ctx->wrom_pending) return 0U;
     int n = 0;
     if (ctx->wrom_use_default) {
-        static const char kDef[] = "{\"wrom\":\"default\"}\n";
+        static const char kDef[] PROGMEM = "{\"wrom\":\"default\"}\n";
         if (out_cap < sizeof(kDef)) return 0U;
-        memcpy(out_buf, kDef, sizeof(kDef));
+        memcpy_P(out_buf, kDef, sizeof(kDef));
         n = (int)(sizeof(kDef) - 1U);
     } else {
         const uint8_t *r = ctx->wrom_bytes;

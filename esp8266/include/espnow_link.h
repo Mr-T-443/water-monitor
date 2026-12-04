@@ -71,8 +71,8 @@ typedef struct {
     // Async ESP-NOW RTT diagnostics (0.1 ms units)
     uint32_t          last_ping_ms;
     uint32_t          ping_tx_ms;
-    uint32_t          ping_tx_us;
-    uint32_t          ping_seq;
+    volatile uint32_t ping_tx_us;
+    volatile uint32_t ping_seq;
     volatile uint8_t  ping_miss_streak;
     volatile bool     ping_inflight;
     volatile bool     rtt_valid;

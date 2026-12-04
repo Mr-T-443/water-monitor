@@ -799,6 +799,32 @@ static void test_phase1_and_phase3_audit_regressions(void) {
     memcpy(line, ws_r, flen + 1U);
     tds_mgr_process_frame(&mgr, 4000UL, line, &flen, static_cast<uint16_t>(sizeof(line)));
     assert(mgr.live_valid && strstr(line, "\"tds\":[") != nullptr);
+
+    // 6. Adversarial JSON smuggling, unbalanced braces, unclosed string & key/value confusion
+    const char *smug1 = "{\"cmd\":\"re" "boot\"} junk {}";
+    const char *smug2 = "{\"a\":1}}{\"cmd\":\"re" "boot\"}";
+    const char *smug3 = "{\"cmd\":\"re" "boot\",\"x\":\"unclosed}";
+    const char *smug4 = "{\"note\":\"cmd\":\"re" "boot\"}";
+    assert(!mqtt_payload_has_reboot_cmd(reinterpret_cast<const uint8_t *>(smug1), strlen(smug1)));
+    assert(!mqtt_payload_has_reboot_cmd(reinterpret_cast<const uint8_t *>(smug2), strlen(smug2)));
+    assert(!mqtt_payload_has_reboot_cmd(reinterpret_cast<const uint8_t *>(smug3), strlen(smug3)));
+    assert(!mqtt_payload_has_reboot_cmd(reinterpret_cast<const uint8_t *>(smug4), strlen(smug4)));
+    const char *smug_cfg = "{\"note\":\"cmd\":\"cfg\",\"k25\":0}";
+    assert(!mqtt_parse_cfg_cmd(reinterpret_cast<const uint8_t *>(smug_cfg), strlen(smug_cfg), &patch));
+
+    // 7. Partial UART frame timeout flushes stale prefix so next fresh frame parses cleanly
+    leo_uart_state_init(&leo);
+    feed_str(&leo, "{\"ep\":1700000000,\"sht40\":", 1000UL);
+    assert(leo.rx_len > 0U && leo.frames_ok == 0U && leo.frames_bad == 0U);
+    feed_str(&leo, "{\"ep\":1700000004,\"up\":4}\n", 1000UL + LEO_LINE_TIMEOUT_MS + 500UL);
+    assert(leo.frames_bad == 1U && leo.frames_ok == 1U);
+    assert(strcmp(leo.rx_line, "{\"ep\":1700000004,\"up\":4}\n") == 0);
+
+    // 8. Status LED blink uses wrap/jitter-safe elapsed_ms_safe()
+    status_led_t sled{};
+    sled.last_toggle_ms = 5000UL;
+    sled.led_on = false;
+    assert(!status_led_eval(&sled, 4990UL, false, false, false));
 }
 
 int main(void) {

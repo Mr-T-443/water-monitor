@@ -217,6 +217,7 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 #define LEO_UART_BAUD           38400UL     // Matches Leonardo UART_UBRR=51 (38400 bps, BSS138-safe)
 #define LEO_UART_RX_HW_BUF      1536U       // Hardware UART0 RX ring buffer size
 #define LEO_LINE_BUF_CAP        1104U       // Holds worst-case 6-DS18B20 + ra JSONL frame + TDS splice
+#define LEO_LINE_TIMEOUT_MS     1000UL      // Discard incomplete UART line after 1 s gap (frame TX < 300 ms)
 #define LEO_EPOCH_SYNC_MS       5000UL      // Send {"ep":...} every 5 s (Leo stale = 60 s)
 #define LEO_UART_RX_BATCH_CAP   256U        // Cap bytes processed per loop() tick for WDT/MQTT safety
 
