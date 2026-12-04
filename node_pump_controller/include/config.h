@@ -169,7 +169,7 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 #define MQTT_PUBLISH_RETRY_MS    50UL        // Backoff between retries on low mem / full queue
 #define MQTT_PUBLISH_MAX_RETRIES 3U
 #define MQTT_TEL_OUTBOX_SLOTS    2U
-#define MQTT_TEL_PAYLOAD_MAX     768U        // Telemetry + INA3221 + Wi-Fi/ESP-NOW diag JSONL
+#define MQTT_TEL_PAYLOAD_MAX     896U        // Telemetry + INA3221 + Wi-Fi/ESP-NOW/streak diag JSONL
 #define MQTT_EVT_OUTBOX_SLOTS    4U
 #define MQTT_EVT_PAYLOAD_MAX     160U        // Event JSONL outbox
 #define MQTT_FILL_PAYLOAD_MAX    1792U       // Daily 0->5 fills + lockout history JSONL (16 entries)
@@ -184,6 +184,7 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 #define ESPNOW_HELLO_BOOT_MS     60000UL     // Startup registration window (60 s)
 #define ESPNOW_PING_INTERVAL_MS  8000UL      // Async ESP-NOW RTT ping cadence
 #define ESPNOW_PING_TIMEOUT_MS   2000UL      // Async ESP-NOW pong timeout
+#define ESPNOW_TX_PACE_MS        60UL        // Minimum gap between ESP-NOW TX frames (prevents SDK collision)
 #ifndef ESPNOW_PEER_MAC
 #define ESPNOW_PEER_MAC          { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
 #endif

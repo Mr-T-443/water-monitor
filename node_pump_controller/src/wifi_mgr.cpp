@@ -230,6 +230,7 @@ void wifi_mgr_init(wifi_mgr_t *ctx, uint32_t now_ms) {
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(false);
     WiFi.setSleepMode(WIFI_NONE_SLEEP);
+    WiFi.setOutputPower(20.5f);
     WiFi.hostname(DEVICE_HOSTNAME);
 
     settimeofday_cb(on_sntp_time_synced);

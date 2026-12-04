@@ -9,6 +9,9 @@
 #include <lwip/dns.h>
 #include <lwip/ip_addr.h>
 #include <pgmspace.h>
+extern "C" {
+#include <user_interface.h>
+}
 #else
 #define PROGMEM
 #define PSTR(s) (s)
@@ -331,11 +334,12 @@ static size_t format_ina_block(char *dst, size_t cap, const ina3221_mgr_t *ina) 
 
 static const char kTelHeadFmt[] PROGMEM =
     "{\"ep\":%lu,\"host\":\"%s.local\",\"ip\":\"%u.%u.%u.%u\","
-    "\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"rssi\":%ld,\"gw_ms\":%s,\"up\":%lu,\"rbt\":%lu,"
-    "\"mem\":[%lu,%lu],\"mode\":\"%s\",\"adc\":%u,\"lvl\":%s,\"src\":\"%s\","
+    "\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"rssi\":%ld,\"ch\":%u,\"gw_ms\":%s,\"up\":%lu,\"rbt\":%lu,"
+    "\"mem\":[%lu,%lu],\"frag\":%u,\"rst\":%u,\"mode\":\"%s\",\"adc\":%u,\"lvl\":%s,\"stk\":[%u,%u],\"src\":\"%s\","
     "\"seq\":%lu,\"pump\":%u,\"reason\":\"%s\",\"run_s\":%lu,\"fault\":\"%s\","
     "\"flt_rem\":%lu,\"flt_cnt\":%lu,\"sched_day\":%lu,\"sched_mask\":%u,\"rec\":%u,"
-    "\"espnow\":\"%s\",\"en_ack\":%u,\"en_rtt\":%s,\"mrx\":%lu,\"erx\":%lu,\"dup\":%lu,"
+    "\"espnow\":\"%s\",\"en_ack\":%u,\"en_rtt\":%s,\"en_ok\":%lu,\"en_fail\":%lu,"
+    "\"en_ign\":%lu,\"en_bad\":%lu,\"mrx\":%lu,\"erx\":%lu,\"dup\":%lu,"
     "\"stale\":%lu,\"pok\":%lu,\"drop\":%lu,\"ina\":%s}\n";
 
 static void fmt_opt_0p1ms(char *dst, size_t cap, bool valid, uint16_t tenths) {
@@ -394,6 +398,18 @@ static void resolve_tel_fields(const pump_tel_snap_t *snap, tel_fmt_vals_t *v) {
     }
 }
 
+static void resolve_pump_en_diag(const pump_tel_snap_t *snap, uint32_t *en_ok,
+                                 uint32_t *en_fail, uint32_t *en_bad, uint8_t *ch) {
+    if (snap->espnow) {
+        *en_ok   = snap->espnow->hello_tx_ok;
+        *en_fail = snap->espnow->tx_fail;
+        *en_bad  = snap->espnow->rx_bad;
+        *ch      = (snap->ch > 0U) ? snap->ch : snap->espnow->active_channel;
+        return;
+    }
+    *en_ok = 0UL; *en_fail = 0UL; *en_bad = 0UL; *ch = snap->ch;
+}
+
 size_t mqtt_format_telemetry_jsonl(char *buf, size_t cap, const mqtt_mgr_t *ctx,
                                    const pump_tel_snap_t *snap) {
     if (!buf || cap == 0U || !ctx || !snap || !snap->pump) return 0U;
@@ -406,6 +422,9 @@ size_t mqtt_format_telemetry_jsonl(char *buf, size_t cap, const mqtt_mgr_t *ctx,
 
     uint32_t run_s   = pump_ctrl_current_run_s(p, snap->now_ms);
     uint32_t flt_rem = pump_ctrl_fault_rem_s(p, snap->now_ms, snap->epoch_valid, snap->epoch_s);
+    uint32_t en_ok = 0UL, en_fail = 0UL, en_bad = 0UL;
+    uint8_t ch = 0U;
+    resolve_pump_en_diag(snap, &en_ok, &en_fail, &en_bad, &ch);
 
     int n = snprintf_P(buf, cap, kTelHeadFmt,
                        (unsigned long)v.ep_out,
@@ -414,14 +433,18 @@ size_t mqtt_format_telemetry_jsonl(char *buf, size_t cap, const mqtt_mgr_t *ctx,
                        (unsigned)snap->ip[2], (unsigned)snap->ip[3],
                        v.mac[0], v.mac[1], v.mac[2], v.mac[3], v.mac[4], v.mac[5],
                        (long)snap->rssi,
+                       (unsigned)ch,
                        v.gw_str,
                        (unsigned long)snap->uptime_s,
                        (unsigned long)v.rem_rbt,
                        (unsigned long)v.used_ram,
                        (unsigned long)snap->free_heap,
+                       (unsigned)snap->frag,
+                       (unsigned)snap->rst,
                        op_mode_name(p->op_mode),
                        (unsigned)v.adc_val,
                        v.lvl_str,
+                       (unsigned)p->wlvl_trk.on_streak, (unsigned)p->wlvl_trk.off_streak,
                        lvl_source_name(p->active_src),
                        (unsigned long)p->last_seq,
                        (unsigned)(p->pump_on),
@@ -436,6 +459,10 @@ size_t mqtt_format_telemetry_jsonl(char *buf, size_t cap, const mqtt_mgr_t *ctx,
                        espnow_rx_state_name(snap->espnow),
                        v.en_ack,
                        v.en_rtt_str,
+                       (unsigned long)en_ok,
+                       (unsigned long)en_fail,
+                       (unsigned long)p->espnow_ignored_mqtt,
+                       (unsigned long)en_bad,
                        (unsigned long)p->mqtt_rx_ok,
                        (unsigned long)p->espnow_rx_ok,
                        (unsigned long)p->dup_drops,
@@ -848,6 +875,10 @@ static void mqtt_queue_telemetry(mqtt_mgr_t *ctx, uint32_t now_ms, const pump_ct
     snap.uptime_s    = static_cast<uint32_t>(ctx->uptime_ms / 1000ULL);
     snap.free_heap   = static_cast<uint32_t>(ESP.getFreeHeap());
     snap.rssi        = static_cast<int32_t>(WiFi.RSSI());
+    const rst_info *ri = system_get_rst_info();
+    snap.ch          = static_cast<uint8_t>(WiFi.channel());
+    snap.frag        = static_cast<uint8_t>(ESP.getHeapFragmentation());
+    snap.rst         = ri ? static_cast<uint8_t>(ri->reason) : 0U;
     IPAddress ip     = WiFi.localIP();
     for (uint8_t i = 0U; i < 4U; i++) snap.ip[i] = ip[i];
 

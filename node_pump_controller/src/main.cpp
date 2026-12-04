@@ -1,4 +1,7 @@
 #include <Arduino.h>
+extern "C" {
+#include <user_interface.h>
+}
 #include "buzzer.h"
 #include "config.h"
 #include "espnow_rx.h"
@@ -139,7 +142,7 @@ static void drain_pump_events(uint32_t now_ms) {
 
 void setup(void) {
     // Standalone operation: zero Serial/USB dependency; force SSR & buzzer OFF first
-    Serial.setDebugOutput(false);
+    system_set_os_print(0);
     pump_ssr_hw_init();
 
     uint32_t now_ms = millis();

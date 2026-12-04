@@ -69,6 +69,9 @@ typedef struct {
     uint32_t             free_heap;
     int32_t              rssi;
     uint8_t              ip[4];
+    uint8_t              ch;
+    uint8_t              frag;
+    uint8_t              rst;
 } pump_tel_snap_t;
 
 typedef struct {

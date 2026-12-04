@@ -416,6 +416,8 @@ static void test_mqtt_jsonl_and_cmd_security(void) {
     snap.now_ms = 5000UL; snap.epoch_valid = true; snap.epoch_s = 1796200000UL;
     snap.uptime_s = 120UL; snap.free_heap = 40000UL; snap.rssi = -58L;
     snap.ip[0] = 192U; snap.ip[1] = 168U; snap.ip[2] = 1U; snap.ip[3] = 25U;
+    snap.ch = 6U; snap.frag = 5U; snap.rst = 4U;
+    en.hello_tx_ok = 12UL; en.tx_fail = 1UL; en.rx_bad = 0UL; pc.espnow_ignored_mqtt = 44UL;
 
     char buf[MQTT_TEL_PAYLOAD_MAX];
     size_t n = mqtt_format_telemetry_jsonl(buf, sizeof(buf), &mgr, &snap);
@@ -423,6 +425,10 @@ static void test_mqtt_jsonl_and_cmd_security(void) {
     assert(strstr(buf, "\"mode\":\"auto\"") != nullptr);
     assert(strstr(buf, "\"rbt\":604680") != nullptr);
     assert(strstr(buf, "\"sched_mask\":0") != nullptr);
+    assert(strstr(buf, "\"ch\":6") != nullptr && strstr(buf, "\"frag\":5") != nullptr);
+    assert(strstr(buf, "\"rst\":4") != nullptr && strstr(buf, "\"stk\":[0,0]") != nullptr);
+    assert(strstr(buf, "\"en_ok\":12") != nullptr && strstr(buf, "\"en_fail\":1") != nullptr);
+    assert(strstr(buf, "\"en_ign\":44") != nullptr && strstr(buf, "\"en_bad\":0") != nullptr);
     assert(strstr(buf, "\"gw_ms\":1.7") != nullptr);
     assert(strstr(buf, "\"en_rtt\":2.4") != nullptr);
     assert(strstr(buf, INA3221_INVERT_SHUNT

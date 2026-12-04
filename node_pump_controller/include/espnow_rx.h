@@ -63,7 +63,9 @@ typedef struct {
     watlvl_espnow_pkt_t rx_mailbox;
     uint32_t            boot_ms;
     uint32_t            last_hello_ms;
+    uint32_t            last_tx_ms;
     volatile uint32_t   hello_tx_ok;
+    volatile uint32_t   tx_fail;
     volatile uint32_t   rx_bad;
 
     // Async ESP-NOW RTT diagnostics (0.1 ms units)
