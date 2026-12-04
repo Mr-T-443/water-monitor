@@ -91,7 +91,10 @@ def build_cppdefines(proj_dir, dotenv_vals, env_map=os.environ):
     for k in STR_KEYS:
         defines.append((k, f'\\"{escape_c_str_for_scons(req(k))}\\"'))
     for k in INT_KEYS:
-        defines.append((k, f"{int(req(k))}U"))
+        v = int(req(k))
+        if v < 1 or v > 65535:
+            raise RuntimeError(f"Invalid port value for '{k}': {v}")
+        defines.append((k, f"{v}U"))
 
     proj_name = os.path.basename(os.path.abspath(proj_dir))
     is_pump = proj_name == "node_pump_controller"

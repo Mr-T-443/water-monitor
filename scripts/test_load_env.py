@@ -58,6 +58,13 @@ def main():
             except RuntimeError:
                 pass
 
+        for bad_port in ("0", "-1", "65536"):
+            try:
+                load_env.build_cppdefines(proj_dir, dict(m, MQTT_PORT=bad_port), env_map={})
+                raise AssertionError(f"Expected error for port {bad_port}")
+            except RuntimeError:
+                pass
+
     print("ALL LOAD_ENV UNIT TESTS PASSED")
 
 
