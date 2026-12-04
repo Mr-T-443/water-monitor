@@ -1,4 +1,5 @@
 #include "nv_store.h"
+#include "espnow_rx.h"
 #include <stddef.h>
 #include <string.h>
 
@@ -7,33 +8,22 @@
 #include <flash_hal.h>
 #endif
 
-#define PUMP_NV_MAGIC    0x50434E32UL    // "PCN2" (packed dual-sector A/B flash store)
+#define PUMP_NV_MAGIC    0x50434E33UL    // "PCN3" (packed dual-sector A/B store w/ 3-slot schedule)
 
 typedef struct __attribute__((packed)) {
     uint32_t        magic;
     uint32_t        seq;
     pump_nv_state_t state;
-    uint8_t         reserved;
+    uint8_t         reserved[3];
     uint16_t        crc16;
 } pump_nv_rec_t;
 
-static_assert(sizeof(pump_nv_rec_t) == 32U, "pump_nv_rec_t must be 32 bytes (4-byte aligned)");
-
-static uint16_t nv_crc16(const uint8_t *data, size_t len) {
-    uint16_t crc = 0xFFFFU;
-    for (size_t i = 0U; i < len; i++) {
-        crc ^= static_cast<uint16_t>(data[i]) << 8;
-        for (uint8_t b = 0U; b < 8U; b++) {
-            crc = (crc & 0x8000U) ? static_cast<uint16_t>((crc << 1) ^ 0x1021U)
-                                  : static_cast<uint16_t>(crc << 1);
-        }
-    }
-    return crc;
-}
+static_assert(sizeof(pump_nv_rec_t) == 36U && (sizeof(pump_nv_rec_t) % 4U) == 0U,
+              "pump_nv_rec_t must be 36 bytes (4-byte aligned)");
 
 static uint16_t calc_rec_crc(const pump_nv_rec_t *rec) {
-    return nv_crc16(reinterpret_cast<const uint8_t *>(rec),
-                    offsetof(pump_nv_rec_t, crc16));
+    return espnow_crc16(reinterpret_cast<const uint8_t *>(rec),
+                        offsetof(pump_nv_rec_t, crc16));
 }
 
 #ifdef UNIT_TEST_HOST
@@ -96,21 +86,18 @@ static bool ee_write_slot(uint8_t slot, const pump_nv_rec_t *in) {
 }
 #endif
 
-static bool mac_valid_unicast(const uint8_t mac[6]) {
-    uint8_t or_acc = 0U;
-    uint8_t and_acc = 0xFFU;
-    for (uint8_t i = 0U; i < 6U; i++) {
-        or_acc |= mac[i];
-        and_acc &= mac[i];
-    }
-    return or_acc != 0U && and_acc != 0xFFU && ((mac[0] & 0x01U) == 0U);
+static bool slot_mask_valid(uint8_t mask) {
+    return mask != 0U && (mask & static_cast<uint8_t>(~SCHEDULE_ALL_MASK)) == 0U;
 }
 
 static bool state_is_sane(const pump_nv_state_t *st) {
     if (st->run_in_progress > 1U || st->fault_code > 2U || st->has_peer_mac > 1U) {
         return false;
     }
-    if (st->has_peer_mac && !mac_valid_unicast(st->monitor_mac)) return false;
+    if ((st->done_slot_mask & static_cast<uint8_t>(~SCHEDULE_ALL_MASK)) != 0U) return false;
+    if ((st->run_slot_mask & static_cast<uint8_t>(~SCHEDULE_ALL_MASK)) != 0U) return false;
+    if (st->run_in_progress != 0U && st->run_slot_mask == 0U) return false;
+    if (st->has_peer_mac && !espnow_mac_is_valid_unicast(st->monitor_mac)) return false;
     return true;
 }
 
@@ -143,19 +130,26 @@ void nv_store_init(nv_store_t *ctx) {
     ctx->loaded_from_flash = true;
 }
 
-bool nv_store_mark_sched_start(nv_store_t *ctx, uint32_t day_id) {
-    if (!ctx) return false;
+bool nv_store_mark_sched_start(nv_store_t *ctx, uint32_t day_id, uint8_t slot_mask) {
+    if (!ctx || !slot_mask_valid(slot_mask)) return false;
     ctx->live.run_in_progress = 1U;
     ctx->live.run_day_id = day_id;
+    ctx->live.run_slot_mask = slot_mask;
     update_dirty_flag(ctx);
     return ctx->dirty;
 }
 
-bool nv_store_mark_sched_done(nv_store_t *ctx, uint32_t day_id) {
-    if (!ctx) return false;
-    ctx->live.last_done_day_id = day_id;
+bool nv_store_mark_sched_done(nv_store_t *ctx, uint32_t day_id, uint8_t slot_mask) {
+    if (!ctx || !slot_mask_valid(slot_mask)) return false;
+    if (day_id > ctx->live.last_done_day_id) {
+        ctx->live.last_done_day_id = day_id;
+        ctx->live.done_slot_mask = slot_mask;
+    } else if (day_id == ctx->live.last_done_day_id) {
+        ctx->live.done_slot_mask = static_cast<uint8_t>(ctx->live.done_slot_mask | slot_mask);
+    }
     ctx->live.run_in_progress = 0U;
     ctx->live.run_day_id = 0UL;
+    ctx->live.run_slot_mask = 0U;
     update_dirty_flag(ctx);
     return ctx->dirty;
 }
@@ -164,6 +158,7 @@ bool nv_store_clear_run_in_progress(nv_store_t *ctx) {
     if (!ctx) return false;
     ctx->live.run_in_progress = 0U;
     ctx->live.run_day_id = 0UL;
+    ctx->live.run_slot_mask = 0U;
     update_dirty_flag(ctx);
     return ctx->dirty;
 }
@@ -177,7 +172,7 @@ bool nv_store_set_fault(nv_store_t *ctx, uint8_t fault_code, uint32_t until_epoc
 }
 
 bool nv_store_set_monitor_mac(nv_store_t *ctx, const uint8_t mac[6]) {
-    if (!ctx || !mac || !mac_valid_unicast(mac)) return false;
+    if (!ctx || !mac || !espnow_mac_is_valid_unicast(mac)) return false;
     ctx->live.has_peer_mac = 1U;
     memcpy(ctx->live.monitor_mac, mac, 6U);
     update_dirty_flag(ctx);

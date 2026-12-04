@@ -10,6 +10,18 @@
 #define FPSTR(s) (s)
 #endif
 
+static_assert((PUMP_FILL_LOG_CAP & (PUMP_FILL_LOG_CAP - 1U)) == 0U,
+              "PUMP_FILL_LOG_CAP must be a power of 2");
+
+static const uint32_t kSchedSlotSec[SCHEDULE_SLOT_COUNT] = {
+    static_cast<uint32_t>(SCHEDULE_SLOT_0_HOUR) * 3600UL +
+        static_cast<uint32_t>(SCHEDULE_SLOT_0_MIN) * 60UL,
+    static_cast<uint32_t>(SCHEDULE_SLOT_1_HOUR) * 3600UL +
+        static_cast<uint32_t>(SCHEDULE_SLOT_1_MIN) * 60UL,
+    static_cast<uint32_t>(SCHEDULE_SLOT_2_HOUR) * 3600UL +
+        static_cast<uint32_t>(SCHEDULE_SLOT_2_MIN) * 60UL
+};
+
 static const char *const kSrcNames[] = { "none", "mqtt", "espnow" };
 static const char *const kFaultNames[] = { "none", "timeout_30m", "no_fill_5m" };
 static const char *const kReasonNames[] = {
@@ -82,7 +94,7 @@ uint8_t pump_ctrl_get_fill_logs(const pump_ctrl_t *ctx,
     uint8_t skip = (total > max_out) ? static_cast<uint8_t>(total - max_out) : 0U;
     uint8_t emit = static_cast<uint8_t>(total - skip);
     for (uint8_t i = 0U; i < emit; i++) {
-        uint8_t idx = static_cast<uint8_t>((oldest + skip + i) % PUMP_FILL_LOG_CAP);
+        uint8_t idx = static_cast<uint8_t>((oldest + skip + i) & (PUMP_FILL_LOG_CAP - 1U));
         out_chronological[i] = ctx->fill_hist.entries[idx];
     }
     return emit;
@@ -96,13 +108,44 @@ uint32_t pump_ctrl_local_day_id(uint32_t epoch_s, uint32_t *sec_of_day_out) {
     return day_id;
 }
 
+uint8_t pump_ctrl_sched_due_mask(uint32_t sec_of_day) {
+    uint8_t mask = 0U;
+    for (uint8_t i = 0U; i < SCHEDULE_SLOT_COUNT; i++) {
+        if (sec_of_day >= kSchedSlotSec[i]) {
+            mask = static_cast<uint8_t>(mask | static_cast<uint8_t>(1U << i));
+        }
+    }
+    return mask;
+}
+
+static uint8_t sched_done_mask_for_day(const pump_ctrl_t *ctx, uint32_t day_id) {
+    if (day_id > ctx->last_sched_day_id) return 0U;
+    if (day_id == ctx->last_sched_day_id) return ctx->sched_done_mask;
+    return SCHEDULE_ALL_MASK;
+}
+
+static void mark_sched_done_local(pump_ctrl_t *ctx, uint32_t day_id, uint8_t slot_mask) {
+    if (day_id == 0UL || slot_mask == 0U) return;
+    if (day_id > ctx->last_sched_day_id) {
+        ctx->last_sched_day_id = day_id;
+        ctx->sched_done_mask = slot_mask;
+    } else if (day_id == ctx->last_sched_day_id) {
+        ctx->sched_done_mask = static_cast<uint8_t>(ctx->sched_done_mask | slot_mask);
+    }
+}
+
+static uint8_t resolve_sched_mask(uint8_t local_mask, const nv_store_t *nv) {
+    if (local_mask != 0U) return local_mask;
+    if (nv && nv->live.run_slot_mask != 0U) return nv->live.run_slot_mask;
+    return 0x01U;
+}
+
 static void clear_pending_recovery_nv(pump_ctrl_t *ctx, nv_store_t *nv) {
     if (!nv || nv->live.run_in_progress == 0U) return;
     if (nv->live.run_day_id > 0UL) {
-        if (nv->live.run_day_id > ctx->last_sched_day_id) {
-            ctx->last_sched_day_id = nv->live.run_day_id;
-        }
-        (void)nv_store_mark_sched_done(nv, nv->live.run_day_id);
+        uint8_t mask = resolve_sched_mask(ctx->active_sched_mask, nv);
+        mark_sched_done_local(ctx, nv->live.run_day_id, mask);
+        (void)nv_store_mark_sched_done(nv, nv->live.run_day_id, mask);
     } else {
         (void)nv_store_clear_run_in_progress(nv);
     }
@@ -119,11 +162,14 @@ void pump_ctrl_init(pump_ctrl_t *ctx, nv_store_t *nv, op_mode_t initial_mode, ui
 
     if (!nv) return;
     ctx->last_sched_day_id = nv->live.last_done_day_id;
+    ctx->sched_done_mask = nv->live.done_slot_mask;
     if (initial_mode == OP_MODE_MANUAL) {
         clear_pending_recovery_nv(ctx, nv);
         ctx->recovery_pending = false;
+        ctx->active_sched_mask = 0U;
     } else {
         ctx->recovery_pending = (nv->live.run_in_progress != 0U);
+        ctx->active_sched_mask = ctx->recovery_pending ? nv->live.run_slot_mask : 0U;
     }
     if (nv->live.fault_code == PUMP_FAULT_TIMEOUT_30M ||
         nv->live.fault_code == PUMP_FAULT_NO_FILL_5M) {
@@ -166,41 +212,141 @@ static bool reject_stale_or_dup(pump_ctrl_t *ctx, uint32_t now_ms,
     return false;
 }
 
-static void commit_level(pump_ctrl_t *ctx, lvl_source_t src, uint32_t now_ms,
-                         uint8_t level, uint32_t seq) {
+static void consec_reset(lvl_consec_t *trk) {
+    trk->on_streak = 0U;
+    trk->off_streak = 0U;
+    trk->valid = false;
+}
+
+static void consec_push_valid(lvl_consec_t *trk, uint8_t lvl) {
+    trk->last_lvl = lvl;
+    trk->valid = true;
+    if (lvl <= PUMP_AUTO_START_LVL) {
+        if (trk->on_streak < 255U) trk->on_streak++;
+        trk->off_streak = 0U;
+    } else if (lvl >= PUMP_AUTO_STOP_LVL) {
+        if (trk->off_streak < 255U) trk->off_streak++;
+        trk->on_streak = 0U;
+    } else {
+        trk->on_streak = 0U;
+        trk->off_streak = 0U;
+    }
+}
+
+static bool select_active_level(const pump_ctrl_t *ctx, uint8_t *lvl_out) {
+    if (ctx->wlvl_trk.valid) {
+        *lvl_out = ctx->wlvl_trk.last_lvl;
+        return true;
+    }
+#if PUMP_ULVL_ENABLED
+    if (ctx->ulvl_trk.valid) {
+        *lvl_out = ctx->ulvl_trk.last_lvl;
+        return true;
+    }
+#endif
+    return false;
+}
+
+static bool is_auto_on_ready(const pump_ctrl_t *ctx) {
+    if (!ctx->lvl_valid) return false;
+    if (ctx->wlvl_trk.valid) return ctx->wlvl_trk.on_streak >= PUMP_WLVL_ON_CONSEC;
+#if PUMP_ULVL_ENABLED
+    if (ctx->ulvl_trk.valid) return ctx->ulvl_trk.on_streak >= PUMP_ULVL_ON_CONSEC;
+#endif
+    return false;
+}
+
+static bool is_auto_off_ready(const pump_ctrl_t *ctx) {
+    if (!ctx->lvl_valid) return false;
+    if (ctx->wlvl_trk.valid) return ctx->wlvl_trk.off_streak >= PUMP_WLVL_OFF_CONSEC;
+#if PUMP_ULVL_ENABLED
+    if (ctx->ulvl_trk.valid) return ctx->ulvl_trk.off_streak >= PUMP_ULVL_OFF_CONSEC;
+#endif
+    return false;
+}
+
+static bool commit_watlvl_frame(pump_ctrl_t *ctx, lvl_source_t src, uint32_t now_ms,
+                                const watlvl_rx_t *rx, bool same_seq_promote) {
+    if (!same_seq_promote) {
+        if (rx->has_wlvl) consec_push_valid(&ctx->wlvl_trk, rx->wlvl);
+        else consec_reset(&ctx->wlvl_trk);
+        if (rx->has_ulvl) consec_push_valid(&ctx->ulvl_trk, rx->ulvl);
+        else consec_reset(&ctx->ulvl_trk);
+    }
+
+    uint8_t active_lvl = 0U;
+    if (!select_active_level(ctx, &active_lvl)) {
+        if (rx->seq > 0UL) ctx->last_seq = rx->seq;
+        ctx->lvl_valid = false;
+        return false;
+    }
+
     ctx->active_src = src;
-    ctx->level = level;
+    ctx->level = active_lvl;
     ctx->lvl_valid = true;
     ctx->last_rx_ms = now_ms;
-    if (level > PUMP_AUTO_START_LVL) ctx->auto_low_inhibit = false;
-    if (seq > 0UL) ctx->last_seq = seq;
+    if (active_lvl > PUMP_AUTO_START_LVL) ctx->auto_low_inhibit = false;
+    if (rx->seq > 0UL) ctx->last_seq = rx->seq;
     ctx->rx_pulse_pending = true;
+    return true;
+}
+
+static bool watlvl_rx_levels_valid(const watlvl_rx_t *rx) {
+    if (rx->has_wlvl && rx->wlvl > 5U) return false;
+    return !rx->has_ulvl || rx->ulvl <= 5U;
+}
+
+static bool is_same_seq_promote(const pump_ctrl_t *ctx, uint32_t seq) {
+    if (seq == 0UL || seq != ctx->last_seq || ctx->active_src == LVL_SRC_MQTT) return false;
+    return ctx->wlvl_trk.valid || ctx->ulvl_trk.valid;
+}
+
+static bool decode_espnow_watlvl_rx(const watlvl_espnow_pkt_t *pkt, watlvl_rx_t *rx) {
+    memset(rx, 0, sizeof(*rx));
+    rx->has_wlvl = (pkt->flags & ESPNOW_FLAG_WLVL_NULL) == 0U;
+    rx->wlvl     = pkt->level;
+    rx->has_ulvl = (pkt->flags & ESPNOW_FLAG_ULVL_OK) != 0U;
+    rx->ulvl     = static_cast<uint8_t>((pkt->flags & ESPNOW_ULVL_MASK) >> ESPNOW_ULVL_SHIFT);
+    rx->seq      = pkt->seq;
+    rx->epoch_s  = pkt->epoch_s;
+    if (!rx->has_wlvl && !rx->has_ulvl) return false;
+    return watlvl_rx_levels_valid(rx);
+}
+
+bool pump_ctrl_on_mqtt_frame(pump_ctrl_t *ctx, uint32_t now_ms, uint32_t local_epoch_s,
+                             const watlvl_rx_t *rx) {
+    if (!ctx || !rx || !watlvl_rx_levels_valid(rx)) return false;
+    if (reject_stale_or_dup(ctx, now_ms, local_epoch_s, rx->seq, rx->epoch_s, true)) return false;
+    bool promote = is_same_seq_promote(ctx, rx->seq);
+    ctx->last_mqtt_ms = now_ms;
+    ctx->mqtt_rx_ok++;
+    return commit_watlvl_frame(ctx, LVL_SRC_MQTT, now_ms, rx, promote);
 }
 
 bool pump_ctrl_on_mqtt(pump_ctrl_t *ctx, uint32_t now_ms, uint32_t local_epoch_s,
                        uint8_t level, uint32_t seq, uint32_t msg_epoch_s) {
-    if (!ctx || level > 5U) return false;
-    if (reject_stale_or_dup(ctx, now_ms, local_epoch_s, seq, msg_epoch_s, true)) return false;
-    ctx->last_mqtt_ms = now_ms;
-    ctx->mqtt_rx_ok++;
-    commit_level(ctx, LVL_SRC_MQTT, now_ms, level, seq);
-    return true;
+    watlvl_rx_t rx{};
+    rx.has_wlvl = true;
+    rx.wlvl = level;
+    rx.seq = seq;
+    rx.epoch_s = msg_epoch_s;
+    return pump_ctrl_on_mqtt_frame(ctx, now_ms, local_epoch_s, &rx);
 }
 
 bool pump_ctrl_on_espnow(pump_ctrl_t *ctx, uint32_t now_ms, uint32_t local_epoch_s,
                          const watlvl_espnow_pkt_t *pkt) {
-    if (!ctx || !pkt || pkt->level > 5U) return false;
+    watlvl_rx_t rx{};
+    if (!ctx || !pkt || !decode_espnow_watlvl_rx(pkt, &rx)) return false;
     bool mqtt_healthy = (ctx->active_src == LVL_SRC_MQTT) &&
                         (elapsed_ms_safe(now_ms, ctx->last_mqtt_ms) <= WATLVL_MQTT_TIMEOUT_MS);
     if (mqtt_healthy) {
         ctx->espnow_ignored_mqtt++;
         return false;
     }
-    if (reject_stale_or_dup(ctx, now_ms, local_epoch_s, pkt->seq, pkt->epoch_s, false)) return false;
+    if (reject_stale_or_dup(ctx, now_ms, local_epoch_s, rx.seq, rx.epoch_s, false)) return false;
     ctx->last_espnow_ms = now_ms;
     ctx->espnow_rx_ok++;
-    commit_level(ctx, LVL_SRC_ESPNOW, now_ms, pkt->level, pkt->seq);
-    return true;
+    return commit_watlvl_frame(ctx, LVL_SRC_ESPNOW, now_ms, &rx, false);
 }
 
 static void update_link_timeouts(pump_ctrl_t *ctx, uint32_t now_ms, bool mqtt_connected) {
@@ -211,6 +357,8 @@ static void update_link_timeouts(pump_ctrl_t *ctx, uint32_t now_ms, bool mqtt_co
     if (ctx->lvl_valid && elapsed_ms_safe(now_ms, ctx->last_rx_ms) > WATLVL_HOLD_TIMEOUT_MS) {
         ctx->lvl_valid = false;
         ctx->active_src = LVL_SRC_NONE;
+        consec_reset(&ctx->wlvl_trk);
+        consec_reset(&ctx->ulvl_trk);
     }
 }
 
@@ -251,7 +399,7 @@ static void fill_hist_arm(pump_ctrl_t *ctx, pump_run_reason_t reason,
 
 static void fill_hist_append(pump_fill_hist_t *h, const pump_fill_log_entry_t *entry) {
     h->entries[h->head_idx] = *entry;
-    h->head_idx = static_cast<uint8_t>((h->head_idx + 1U) % PUMP_FILL_LOG_CAP);
+    h->head_idx = static_cast<uint8_t>((h->head_idx + 1U) & (PUMP_FILL_LOG_CAP - 1U));
     if (h->count < PUMP_FILL_LOG_CAP) h->count++;
     if ((entry->flags & PUMP_FILL_FLAG_LOCKOUT) != 0U) {
         h->lockout_count++;
@@ -299,7 +447,7 @@ static void fill_hist_update(pump_ctrl_t *ctx, uint32_t now_ms, bool epoch_valid
         h->track_start_epoch_s = (epoch_s > elapsed_s) ? (epoch_s - elapsed_s) : 0UL;
         if (h->track_start_epoch_s >= MIN_VALID_EPOCH) h->dirty = true;
     }
-    if (ctx->lvl_valid && ctx->level >= PUMP_AUTO_STOP_LVL) {
+    if (is_auto_off_ready(ctx)) {
         record_completed_fill(h, elapsed_s, epoch_valid, epoch_s);
     }
 }
@@ -344,6 +492,7 @@ static void stop_pump_internal(pump_ctrl_t *ctx, uint32_t now_ms, pump_event_t e
     }
     ctx->pump_on = false;
     ctx->run_reason = RUN_REASON_NONE;
+    ctx->active_sched_mask = 0U;
     ctx->fill_verified = false;
     ctx->fill_start_lvl_known = false;
     if (ctx->fill_hist.track_active) {
@@ -363,6 +512,7 @@ static void latch_fault(pump_ctrl_t *ctx, nv_store_t *nv, pump_fault_t fault,
     pump_event_t evt = (fault == PUMP_FAULT_TIMEOUT_30M)
         ? PUMP_EVT_FAULT_30M : PUMP_EVT_FAULT_5M;
     pump_run_reason_t prior_reason = ctx->run_reason;
+    uint8_t prior_mask = ctx->active_sched_mask;
     uint32_t run_s = pump_ctrl_current_run_s(ctx, now_ms);
     stop_pump_internal(ctx, now_ms, evt);
     ctx->fault = fault;
@@ -375,9 +525,10 @@ static void latch_fault(pump_ctrl_t *ctx, nv_store_t *nv, pump_fault_t fault,
     if (!nv) return;
     if (prior_reason == RUN_REASON_SCHEDULE || prior_reason == RUN_REASON_RECOVERY) {
         uint32_t day_id = resolve_sched_day_id(nv, epoch_valid, epoch_s);
+        uint8_t slot_mask = resolve_sched_mask(prior_mask, nv);
         if (day_id > 0UL) {
-            ctx->last_sched_day_id = day_id;
-            (void)nv_store_mark_sched_done(nv, day_id);
+            mark_sched_done_local(ctx, day_id, slot_mask);
+            (void)nv_store_mark_sched_done(nv, day_id, slot_mask);
         } else {
             (void)nv_store_clear_run_in_progress(nv);
         }
@@ -440,18 +591,20 @@ static void eval_safety_protections(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t n
 }
 
 /* ============================================================================
- * 4. AUTOMATIC MODE: POWER-LOSS RECOVERY, 7 AM SCHEDULE & LEVEL CONTROL
+ * 4. AUTOMATIC MODE: POWER-LOSS RECOVERY, 3-SLOT SCHEDULE & LEVEL CONTROL
  * ========================================================================== */
 static void finish_sched_or_recovery(pump_ctrl_t *ctx, nv_store_t *nv,
                                      bool epoch_valid, uint32_t epoch_s) {
     ctx->recovery_pending = false;
+    uint8_t slot_mask = resolve_sched_mask(ctx->active_sched_mask, nv);
+    ctx->active_sched_mask = 0U;
     if (!nv) return;
 
     uint32_t day_id = resolve_sched_day_id(nv, epoch_valid, epoch_s);
     if (day_id > 0UL &&
         (ctx->run_reason == RUN_REASON_SCHEDULE || ctx->run_reason == RUN_REASON_RECOVERY)) {
-        (void)nv_store_mark_sched_done(nv, day_id);
-        ctx->last_sched_day_id = day_id;
+        (void)nv_store_mark_sched_done(nv, day_id, slot_mask);
+        mark_sched_done_local(ctx, day_id, slot_mask);
     } else if (nv->live.run_in_progress != 0U) {
         (void)nv_store_clear_run_in_progress(nv);
     }
@@ -461,14 +614,16 @@ static void finish_sched_or_recovery(pump_ctrl_t *ctx, nv_store_t *nv,
 static void eval_power_loss_recovery(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms,
                                      bool epoch_valid, uint32_t epoch_s) {
     if (!ctx->recovery_pending || !ctx->lvl_valid) return;
-    ctx->recovery_pending = false;
-
     if (ctx->level >= PUMP_AUTO_STOP_LVL) {
+        if (!is_auto_off_ready(ctx)) return; // Confirm full across consecutive readings
+        ctx->recovery_pending = false;
         clear_pending_recovery_nv(ctx, nv);
         push_evt(ctx, PUMP_EVT_RECOVER_FULL);
         return;
     }
+    ctx->recovery_pending = false;
 
+    ctx->active_sched_mask = resolve_sched_mask(ctx->active_sched_mask, nv);
     start_pump_internal(ctx, RUN_REASON_RECOVERY, now_ms, PUMP_EVT_START_RECOVERY,
                         epoch_valid, epoch_s);
 }
@@ -479,14 +634,16 @@ static void eval_daily_schedule(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_m
     if (!epoch_valid || !ctx->lvl_valid) return;
     uint32_t sec_of_day = 0UL;
     uint32_t day_id = pump_ctrl_local_day_id(epoch_s, &sec_of_day);
-    uint32_t sched_s = static_cast<uint32_t>(SCHEDULE_HOUR) * 3600UL +
-                       static_cast<uint32_t>(SCHEDULE_MINUTE) * 60UL;
-    if (sec_of_day < sched_s || day_id <= ctx->last_sched_day_id) return;
+    uint8_t due_mask = pump_ctrl_sched_due_mask(sec_of_day);
+    uint8_t done_mask = sched_done_mask_for_day(ctx, day_id);
+    uint8_t pending_mask = static_cast<uint8_t>(due_mask & static_cast<uint8_t>(~done_mask));
+    if (pending_mask == 0U) return;
 
     if (ctx->level >= PUMP_AUTO_STOP_LVL) {
-        ctx->last_sched_day_id = day_id;
+        if (!is_auto_off_ready(ctx)) return; // Confirm full before skipping slot
+        mark_sched_done_local(ctx, day_id, pending_mask);
         if (nv) {
-            (void)nv_store_mark_sched_done(nv, day_id);
+            (void)nv_store_mark_sched_done(nv, day_id, pending_mask);
             (void)nv_store_commit(nv);
         }
         push_evt(ctx, PUMP_EVT_SCHED_SKIP_FULL);
@@ -494,8 +651,9 @@ static void eval_daily_schedule(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_m
     }
 
     if (ctx->level <= PUMP_SCHED_MAX_START_LVL) {
+        ctx->active_sched_mask = pending_mask;
         if (nv) {
-            (void)nv_store_mark_sched_start(nv, day_id);
+            (void)nv_store_mark_sched_start(nv, day_id, pending_mask);
             (void)nv_store_commit(nv);
         }
         start_pump_internal(ctx, RUN_REASON_SCHEDULE, now_ms, PUMP_EVT_START_SCHEDULE,
@@ -513,7 +671,7 @@ static void eval_auto_mode(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms,
             stop_pump_internal(ctx, now_ms, PUMP_EVT_STOP_LINK_LOSS);
             return;
         }
-        if (ctx->level >= PUMP_AUTO_STOP_LVL) {
+        if (is_auto_off_ready(ctx)) {
             finish_sched_or_recovery(ctx, nv, epoch_valid, epoch_s);
             stop_pump_internal(ctx, now_ms, PUMP_EVT_STOP_FULL);
         } else {
@@ -527,7 +685,7 @@ static void eval_auto_mode(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms,
     eval_daily_schedule(ctx, nv, now_ms, epoch_valid, epoch_s);
     if (ctx->pump_on) return;
 
-    if (!ctx->auto_low_inhibit && ctx->lvl_valid && ctx->level <= PUMP_AUTO_START_LVL) {
+    if (!ctx->auto_low_inhibit && is_auto_on_ready(ctx)) {
         // Auto-Low runs require no flash write (level == 0 re-triggers naturally on reboot)
         start_pump_internal(ctx, RUN_REASON_AUTO_LOW, now_ms, PUMP_EVT_START_AUTO,
                             epoch_valid, epoch_s);
@@ -555,13 +713,21 @@ void pump_ctrl_set_op_mode(pump_ctrl_t *ctx, nv_store_t *nv, op_mode_t mode,
     }
 }
 
-bool pump_ctrl_request_start(pump_ctrl_t *ctx, nv_store_t *nv, bool from_mqtt,
-                             uint32_t now_ms, uint32_t epoch_s) {
-    (void)nv;
+bool pump_ctrl_can_manual_start(const pump_ctrl_t *ctx) {
     if (!ctx || ctx->fault != PUMP_FAULT_NONE || ctx->pump_on) return false;
     if (ctx->op_mode == OP_MODE_AUTO &&
         (!ctx->lvl_valid || ctx->level >= PUMP_AUTO_STOP_LVL)) {
         return false;
+    }
+    return true;
+}
+
+bool pump_ctrl_request_start(pump_ctrl_t *ctx, nv_store_t *nv, bool from_mqtt,
+                             uint32_t now_ms, uint32_t epoch_s) {
+    if (!pump_ctrl_can_manual_start(ctx)) return false;
+    if (ctx->recovery_pending) {
+        ctx->recovery_pending = false;
+        clear_pending_recovery_nv(ctx, nv);
     }
     pump_run_reason_t reason = from_mqtt ? RUN_REASON_MQTT : RUN_REASON_BTN;
     bool ep_ok = (epoch_s >= MIN_VALID_EPOCH);

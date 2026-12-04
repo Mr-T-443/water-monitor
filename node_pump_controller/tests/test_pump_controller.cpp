@@ -28,6 +28,15 @@ static void step_buttons(input_mgr_t *in, uint32_t *t_ms, bool s, bool p, uint32
     }
 }
 
+static void feed_mqtt_rep(pump_ctrl_t *pc, nv_store_t *nv, uint32_t *t_ms,
+                          uint32_t *ep, uint32_t *seq, uint8_t lvl, uint8_t n) {
+    for (uint8_t i = 0U; i < n; i++) {
+        *t_ms += 4000UL; *ep += 4UL;
+        assert(pump_ctrl_on_mqtt(pc, *t_ms, *ep, lvl, (*seq)++, *ep));
+        pump_ctrl_poll(pc, nv, *t_ms, true, true, *ep);
+    }
+}
+
 static void test_nv_store_dirty_and_crc(void) {
     nv_store_test_reset();
     nv_store_t nv;
@@ -36,7 +45,9 @@ static void test_nv_store_dirty_and_crc(void) {
     assert(nv_store_commit(&nv) && nv_store_test_flash_writes() == 0UL);
 
     uint32_t day = pump_ctrl_local_day_id(kDayStartUtc + 7UL * 3600UL, nullptr);
-    assert(nv_store_mark_sched_start(&nv, day));
+    assert(!nv_store_mark_sched_start(&nv, day, 0U));    // Invalid zero mask rejected
+    assert(!nv_store_mark_sched_start(&nv, day, 0x08U)); // Out-of-range bit rejected
+    assert(nv_store_mark_sched_start(&nv, day, 0x01U));
     assert(nv_store_commit(&nv) && nv_store_test_flash_writes() == 1UL);
     assert(nv_store_commit(&nv) && nv_store_test_flash_writes() == 1UL); // Zero redundant wear
 
@@ -47,7 +58,8 @@ static void test_nv_store_dirty_and_crc(void) {
     nv_store_t nv2;
     nv_store_init(&nv2);
     assert(nv2.loaded_from_flash && nv2.live.run_in_progress == 1U &&
-           nv2.live.run_day_id == day && memcmp(nv2.live.monitor_mac, mac, 6U) == 0);
+           nv2.live.run_day_id == day && nv2.live.run_slot_mask == 0x01U &&
+           memcmp(nv2.live.monitor_mac, mac, 6U) == 0);
 
     // Corrupting latest A/B slot cleanly rolls back to previous valid slot (run_in_progress=1)
     nv_store_test_corrupt();
@@ -197,28 +209,97 @@ static void test_auto_schedule_recovery_and_arbiter(void) {
     assert(pc_rbt.pump_on && pc_rbt.run_reason == RUN_REASON_RECOVERY &&
            pc_rbt.active_src == LVL_SRC_ESPNOW);
 
-    // MQTT recovers & reports level 5 (Full) -> stops pump & marks today's schedule done
-    assert(pump_ctrl_on_mqtt(&pc_rbt, 5000UL, ep_0700 + 70UL, 5U, 13UL, ep_0700 + 70UL));
-    pump_ctrl_poll(&pc_rbt, &nv_rbt, 5000UL, true, true, ep_0700 + 70UL);
+    // MQTT recovers & reports 4 consecutive level 5 (Full) -> stops pump & marks 07:00 done
+    uint32_t tr = 5000UL, epr = ep_0700 + 70UL, seqr = 13UL;
+    feed_mqtt_rep(&pc_rbt, &nv_rbt, &tr, &epr, &seqr, 5U, PUMP_WLVL_OFF_CONSEC - 1U);
+    assert(pc_rbt.pump_on); // 3 readings of 5 must NOT stop yet
+    feed_mqtt_rep(&pc_rbt, &nv_rbt, &tr, &epr, &seqr, 5U, 1U);
     assert(!pc_rbt.pump_on && nv_rbt.live.run_in_progress == 0U &&
-           pc_rbt.last_sched_day_id == pump_ctrl_local_day_id(ep_0700, nullptr));
+           pc_rbt.last_sched_day_id == pump_ctrl_local_day_id(ep_0700, nullptr) &&
+           pc_rbt.sched_done_mask == 0x01U);
 
-    // Drops to level 2 later same day -> scheduled run already done, must NOT re-trigger
-    assert(pump_ctrl_on_mqtt(&pc_rbt, 9000UL, ep_0700 + 3600UL, 2U, 14UL, ep_0700 + 3600UL));
-    pump_ctrl_poll(&pc_rbt, &nv_rbt, 9000UL, true, true, ep_0700 + 3600UL);
+    // 08:00 IST: drops to level 2 -> 07:00 already done, 15:00 not due -> must NOT re-trigger
+    assert(pump_ctrl_on_mqtt(&pc_rbt, 25000UL, ep_0700 + 3600UL, 2U, seqr++, ep_0700 + 3600UL));
+    pump_ctrl_poll(&pc_rbt, &nv_rbt, 25000UL, true, true, ep_0700 + 3600UL);
     assert(!pc_rbt.pump_on);
 
-    // Drops to level 0 (Empty) -> Auto level control starts pump; stops at level 5
-    assert(pump_ctrl_on_mqtt(&pc_rbt, 13000UL, ep_0700 + 3604UL, 0U, 15UL, ep_0700 + 3604UL));
-    pump_ctrl_poll(&pc_rbt, &nv_rbt, 13000UL, true, true, ep_0700 + 3604UL);
+    // 14:59 IST: still before 3:00 PM schedule -> must NOT start
+    uint32_t ep_1459 = kDayStartUtc + 14UL * 3600UL + 59UL * 60UL;
+    assert(pump_ctrl_on_mqtt(&pc_rbt, 29000UL, ep_1459, 3U, 140UL, ep_1459));
+    pump_ctrl_poll(&pc_rbt, &nv_rbt, 29000UL, true, true, ep_1459);
+    assert(!pc_rbt.pump_on);
+
+    // 15:00 IST (3:00 PM): level 3 (<= 4) -> starts 2nd daily scheduled fill
+    uint32_t ep_1500 = kDayStartUtc + 15UL * 3600UL;
+    assert(pump_ctrl_on_mqtt(&pc_rbt, 33000UL, ep_1500, 3U, 141UL, ep_1500));
+    pump_ctrl_poll(&pc_rbt, &nv_rbt, 33000UL, true, true, ep_1500);
+    assert(pc_rbt.pump_on && pc_rbt.run_reason == RUN_REASON_SCHEDULE &&
+           nv_rbt.live.run_slot_mask == 0x02U);
+    tr = 34000UL; epr = ep_1500 + 5UL; seqr = 142UL;
+    feed_mqtt_rep(&pc_rbt, &nv_rbt, &tr, &epr, &seqr, 5U, PUMP_WLVL_OFF_CONSEC);
+    assert(!pc_rbt.pump_on && pc_rbt.sched_done_mask == 0x03U);
+
+    // 18:00 IST: drops to level 2 -> 07:00 & 15:00 done, 21:00 not due -> must NOT start
+    uint32_t ep_1800 = kDayStartUtc + 18UL * 3600UL;
+    tr += 4000UL;
+    assert(pump_ctrl_on_mqtt(&pc_rbt, tr, ep_1800, 2U, seqr++, ep_1800));
+    pump_ctrl_poll(&pc_rbt, &nv_rbt, tr, true, true, ep_1800);
+    assert(!pc_rbt.pump_on);
+
+    // 21:00 IST (9:00 PM): level 4 (<= 4) -> starts 3rd daily scheduled fill
+    uint32_t ep_2100 = kDayStartUtc + 21UL * 3600UL;
+    tr += 4000UL;
+    assert(pump_ctrl_on_mqtt(&pc_rbt, tr, ep_2100, 4U, seqr++, ep_2100));
+    pump_ctrl_poll(&pc_rbt, &nv_rbt, tr, true, true, ep_2100);
+    assert(pc_rbt.pump_on && pc_rbt.run_reason == RUN_REASON_SCHEDULE &&
+           nv_rbt.live.run_slot_mask == 0x04U);
+    epr = ep_2100 + 5UL;
+    feed_mqtt_rep(&pc_rbt, &nv_rbt, &tr, &epr, &seqr, 5U, PUMP_WLVL_OFF_CONSEC);
+    assert(!pc_rbt.pump_on && pc_rbt.sched_done_mask == 0x07U);
+
+    // Drops to level 0: requires 2 consecutive 0s before Auto-Low starts
+    tr += 10000UL; epr = ep_2100 + 300UL;
+    feed_mqtt_rep(&pc_rbt, &nv_rbt, &tr, &epr, &seqr, 0U, 1U);
+    assert(!pc_rbt.pump_on);
+    feed_mqtt_rep(&pc_rbt, &nv_rbt, &tr, &epr, &seqr, 0U, 1U);
     assert(pc_rbt.pump_on && pc_rbt.run_reason == RUN_REASON_AUTO_LOW);
 
     // Next day 07:15 after power outage during 7 AM -> tank full (5) skips schedule
     uint32_t ep_next = ep_0700 + 86400UL + 900UL;
-    assert(pump_ctrl_on_mqtt(&pc_rbt, 17000UL, ep_next, 5U, 16UL, ep_next));
-    pump_ctrl_poll(&pc_rbt, &nv_rbt, 17000UL, true, true, ep_next);
+    tr += 10000UL; epr = ep_next;
+    feed_mqtt_rep(&pc_rbt, &nv_rbt, &tr, &epr, &seqr, 5U, PUMP_WLVL_OFF_CONSEC);
     assert(!pc_rbt.pump_on &&
-           pc_rbt.last_sched_day_id == pump_ctrl_local_day_id(ep_next, nullptr));
+           pc_rbt.last_sched_day_id == pump_ctrl_local_day_id(ep_next, nullptr) &&
+           pc_rbt.sched_done_mask == 0x01U);
+
+    // Mid-day fresh boot at 16:00 IST: coalesces missed 07:00 + 15:00 into 1 run, keeps 21:00 armed
+    nv_store_test_reset();
+    nv_store_t nv_mid;
+    nv_store_init(&nv_mid);
+    pump_ctrl_t pc_mid;
+    pump_ctrl_init(&pc_mid, &nv_mid, OP_MODE_AUTO, 1000UL);
+    uint32_t ep_1600 = kDayStartUtc + 16UL * 3600UL;
+    assert(pump_ctrl_on_mqtt(&pc_mid, 2000UL, ep_1600, 2U, 1UL, ep_1600));
+    pump_ctrl_poll(&pc_mid, &nv_mid, 2000UL, true, true, ep_1600);
+    assert(pc_mid.pump_on && pc_mid.run_reason == RUN_REASON_SCHEDULE &&
+           nv_mid.live.run_slot_mask == 0x03U);
+    tr = 6000UL; epr = ep_1600 + 4UL; seqr = 2UL;
+    feed_mqtt_rep(&pc_mid, &nv_mid, &tr, &epr, &seqr, 5U, PUMP_WLVL_OFF_CONSEC);
+    assert(!pc_mid.pump_on && pc_mid.sched_done_mask == 0x03U);
+    tr += 4000UL;
+    assert(pump_ctrl_on_mqtt(&pc_mid, tr, ep_2100, 3U, seqr++, ep_2100));
+    pump_ctrl_poll(&pc_mid, &nv_mid, tr, true, true, ep_2100);
+    assert(pc_mid.pump_on && pc_mid.run_reason == RUN_REASON_SCHEDULE &&
+           nv_mid.live.run_slot_mask == 0x04U);
+
+    // Verify schedule due-mask boundaries
+    assert(pump_ctrl_sched_due_mask(0UL) == 0x00U);
+    assert(pump_ctrl_sched_due_mask(7UL * 3600UL - 1UL) == 0x00U);
+    assert(pump_ctrl_sched_due_mask(7UL * 3600UL) == 0x01U);
+    assert(pump_ctrl_sched_due_mask(15UL * 3600UL - 1UL) == 0x01U);
+    assert(pump_ctrl_sched_due_mask(15UL * 3600UL) == 0x03U);
+    assert(pump_ctrl_sched_due_mask(21UL * 3600UL - 1UL) == 0x03U);
+    assert(pump_ctrl_sched_due_mask(21UL * 3600UL) == 0x07U);
 }
 
 static void test_manual_mode_and_safety_protections(void) {
@@ -267,6 +348,34 @@ static void test_manual_mode_and_safety_protections(void) {
     pump_ctrl_poll(&pc, &nv, 2000100UL + PUMP_FILL_CHECK_MS + PUMP_FAULT_LOCKOUT_MS,
                    true, true, ep + 2300UL + (PUMP_FAULT_LOCKOUT_MS / 1000UL));
     assert(pc.fault == PUMP_FAULT_NONE);
+
+    // Manual start in AUTO mode via MQTT: allowed for levels 0..4, rejected at level 5 / no-link / fault
+    nv_store_test_reset();
+    nv_store_init(&nv);
+    pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
+    uint32_t ep_auto = kDayStartUtc + 3600UL; // 01:00 IST (outside schedule)
+    assert(!pump_ctrl_can_manual_start(&pc)); // !lvl_valid -> rejected
+    assert(!pump_ctrl_request_start(&pc, &nv, true, 1500UL, ep_auto));
+    assert(pump_ctrl_on_mqtt(&pc, 2000UL, ep_auto, 5U, 1UL, ep_auto));
+    assert(!pump_ctrl_can_manual_start(&pc)); // level 5 (full) -> rejected
+    assert(!pump_ctrl_request_start(&pc, &nv, true, 2100UL, ep_auto));
+    assert(pump_ctrl_on_mqtt(&pc, 3000UL, ep_auto + 1UL, 3U, 2UL, ep_auto + 1UL));
+    assert(pump_ctrl_can_manual_start(&pc));  // level 3 in Auto -> allowed
+    assert(pump_ctrl_request_start(&pc, &nv, true, 3100UL, ep_auto + 1UL));
+    assert(pc.pump_on && pc.run_reason == RUN_REASON_MQTT && pc.fill_target_lvl == 4U);
+    // Auto mode stops manual-started run automatically after 4 consecutive level 5s
+    uint32_t ta = 7000UL, epa = ep_auto + 5UL, seqa = 3UL;
+    feed_mqtt_rep(&pc, &nv, &ta, &epa, &seqa, 5U, PUMP_WLVL_OFF_CONSEC);
+    assert(!pc.pump_on);
+    // Auto mode manual start still enforces 5-min +1 level safety check
+    ta += 4000UL; epa += 4UL;
+    assert(pump_ctrl_on_mqtt(&pc, ta, epa, 2U, seqa++, epa));
+    assert(pump_ctrl_request_start(&pc, &nv, true, ta + 100UL, epa));
+    assert(pump_ctrl_on_mqtt(&pc, ta + 100UL + PUMP_FILL_CHECK_MS - 1000UL,
+                             epa + 299UL, 2U, seqa++, epa + 299UL));
+    pump_ctrl_poll(&pc, &nv, ta + 100UL + PUMP_FILL_CHECK_MS, true, true, epa + 300UL);
+    assert(!pc.pump_on && pc.fault == PUMP_FAULT_NO_FILL_5M);
+    assert(!pump_ctrl_can_manual_start(&pc));
 }
 
 static void test_mqtt_jsonl_and_cmd_security(void) {
@@ -312,6 +421,8 @@ static void test_mqtt_jsonl_and_cmd_security(void) {
     size_t n = mqtt_format_telemetry_jsonl(buf, sizeof(buf), &mgr, &snap);
     assert(n > 100U && n < MQTT_TEL_PAYLOAD_MAX && buf[n - 1U] == '\n');
     assert(strstr(buf, "\"mode\":\"auto\"") != nullptr);
+    assert(strstr(buf, "\"rbt\":604680") != nullptr);
+    assert(strstr(buf, "\"sched_mask\":0") != nullptr);
     assert(strstr(buf, "\"gw_ms\":1.7") != nullptr);
     assert(strstr(buf, "\"en_rtt\":2.4") != nullptr);
     assert(strstr(buf, INA3221_INVERT_SHUNT
@@ -326,7 +437,8 @@ static void test_mqtt_jsonl_and_cmd_security(void) {
     pc.last_seq = UINT32_MAX; pc.fault_count = UINT32_MAX; pc.mqtt_rx_ok = UINT32_MAX;
     pc.espnow_rx_ok = UINT32_MAX; pc.dup_drops = UINT32_MAX; pc.stale_drops = UINT32_MAX;
     pc.last_sched_day_id = 99999UL;
-    snap.uptime_s = 604800UL; snap.rssi = -100L;
+    pc.sched_done_mask = 0x07U;
+    snap.uptime_s = 605000UL; snap.rssi = -100L;
     wm.gw_rtt_0p1ms = 59999U; en.rtt_0p1ms = 59999U;
     for (uint8_t ch = 0U; ch < 3U; ch++) {
         ina.rail[ch].bus_mv = 32760U; ina.rail[ch].cur_0p1ma = -16380L;
@@ -335,6 +447,8 @@ static void test_mqtt_jsonl_and_cmd_security(void) {
     }
     size_t nmax = mqtt_format_telemetry_jsonl(buf, sizeof(buf), &mgr, &snap);
     assert(nmax > 250U && nmax < MQTT_TEL_PAYLOAD_MAX);
+    assert(strstr(buf, "\"rbt\":0") != nullptr);
+    assert(strstr(buf, "\"sched_mask\":7") != nullptr);
 
     char mac_buf[96];
     size_t mn = mqtt_format_mac_jsonl(mac_buf, sizeof(mac_buf), en.self_mac, 1796200000UL);
@@ -350,27 +464,27 @@ static void test_phase2_safety_and_universal_fill_regressions(void) {
     pump_ctrl_t pc;
     pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
     uint32_t ep = kDayStartUtc + 3600UL;
-    assert(pump_ctrl_on_mqtt(&pc, 10000UL, ep, 0U, 1UL, ep));
-    pump_ctrl_poll(&pc, &nv, 10000UL, true, true, ep);
+    uint32_t t0 = 6000UL, ep0 = ep, sq0 = 1UL;
+    feed_mqtt_rep(&pc, &nv, &t0, &ep0, &sq0, 0U, PUMP_WLVL_ON_CONSEC);
     assert(pc.pump_on && pc.run_reason == RUN_REASON_AUTO_LOW);
     assert(nv_store_test_flash_writes() == 0UL); // Opt #1: Auto-Low performs 0 flash writes!
-    assert(pump_ctrl_on_mqtt(&pc, 10004UL, ep + 1UL, 0U, 2UL, ep + 1UL));
-    pump_ctrl_poll(&pc, &nv, 10000UL, true, true, ep + 1UL);
+    assert(pump_ctrl_on_mqtt(&pc, t0 + 4UL, ep0 + 1UL, 0U, sq0++, ep0 + 1UL));
+    pump_ctrl_poll(&pc, &nv, t0, true, true, ep0 + 1UL);
     assert(pc.lvl_valid && pc.pump_on);
 
     // P2-02: Local STOP / MQTT pump_off MUST stop Auto-Low at level == 0 until level rises > 0
-    assert(pump_ctrl_request_stop(&pc, &nv, 12000UL, ep + 2UL));
-    pump_ctrl_poll(&pc, &nv, 12000UL, true, true, ep + 2UL);
+    assert(pump_ctrl_request_stop(&pc, &nv, t0 + 2000UL, ep0 + 2UL));
+    pump_ctrl_poll(&pc, &nv, t0 + 2000UL, true, true, ep0 + 2UL);
     assert(!pc.pump_on && pc.auto_low_inhibit);
     assert(nv_store_test_flash_writes() == 0UL);
-    assert(pump_ctrl_on_mqtt(&pc, 16000UL, ep + 6UL, 0U, 3UL, ep + 6UL));
-    pump_ctrl_poll(&pc, &nv, 16000UL, true, true, ep + 6UL);
+    assert(pump_ctrl_on_mqtt(&pc, t0 + 6000UL, ep0 + 6UL, 0U, sq0++, ep0 + 6UL));
+    pump_ctrl_poll(&pc, &nv, t0 + 6000UL, true, true, ep0 + 6UL);
     assert(!pc.pump_on); // Stays inhibited while remaining at level 0
-    assert(pump_ctrl_on_mqtt(&pc, 20000UL, ep + 10UL, 1U, 4UL, ep + 10UL));
-    pump_ctrl_poll(&pc, &nv, 20000UL, true, true, ep + 10UL);
+    assert(pump_ctrl_on_mqtt(&pc, t0 + 10000UL, ep0 + 10UL, 1U, sq0++, ep0 + 10UL));
+    pump_ctrl_poll(&pc, &nv, t0 + 10000UL, true, true, ep0 + 10UL);
     assert(!pc.pump_on && !pc.auto_low_inhibit); // Cleared after level > 0
-    assert(pump_ctrl_on_mqtt(&pc, 24000UL, ep + 14UL, 0U, 5UL, ep + 14UL));
-    pump_ctrl_poll(&pc, &nv, 24000UL, true, true, ep + 14UL);
+    t0 += 10000UL; ep0 += 10UL;
+    feed_mqtt_rep(&pc, &nv, &t0, &ep0, &sq0, 0U, PUMP_WLVL_ON_CONSEC);
     assert(pc.pump_on); // Auto-Low armed cleanly again
 
     // P2-03: Fault during 7:00 AM schedule marks today done -> no restart on ACK or 3 h expire
@@ -385,23 +499,31 @@ static void test_phase2_safety_and_universal_fill_regressions(void) {
     pump_ctrl_poll(&pc, &nv, 5000UL + PUMP_FILL_CHECK_MS, true, true, ep7 + 300UL);
     assert(!pc.pump_on && pc.fault == PUMP_FAULT_NO_FILL_5M);
     assert(pc.last_sched_day_id == pump_ctrl_local_day_id(ep7, nullptr));
+    assert(pc.sched_done_mask == 0x01U);
     assert(pump_ctrl_ack_fault(&pc, &nv, 6000UL + PUMP_FILL_CHECK_MS));
     pump_ctrl_poll(&pc, &nv, 7000UL + PUMP_FILL_CHECK_MS, true, true, ep7 + 305UL);
     assert(!pc.pump_on); // Does NOT immediately restart on ACK!
+    // Later same day at 15:00 IST, 3:00 PM schedule still fires cleanly
+    uint32_t ep15 = kDayStartUtc + 15UL * 3600UL;
+    assert(pump_ctrl_on_mqtt(&pc, 8000UL + PUMP_FILL_CHECK_MS, ep15, 2U, 12UL, ep15));
+    pump_ctrl_poll(&pc, &nv, 8000UL + PUMP_FILL_CHECK_MS, true, true, ep15);
+    assert(pc.pump_on && pc.run_reason == RUN_REASON_SCHEDULE &&
+           nv.live.run_slot_mask == 0x02U);
 
     // Universal +1 level 5-min failsafe tests across ALL levels:
     // Case A: start at level 0 -> must reach >= 1 (NOT level 2!) within 5 min
     nv_store_test_reset();
     nv_store_init(&nv);
     pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
-    assert(pump_ctrl_on_mqtt(&pc, 2000UL, ep, 0U, 20UL, ep));
-    pump_ctrl_poll(&pc, &nv, 2000UL, true, true, ep);
+    t0 = 2000UL; ep0 = ep; sq0 = 20UL;
+    feed_mqtt_rep(&pc, &nv, &t0, &ep0, &sq0, 0U, PUMP_WLVL_ON_CONSEC);
+    uint32_t pump_start_ms = t0;
     assert(pc.pump_on && pc.fill_target_lvl == 1U && !pc.fill_verified);
-    assert(pump_ctrl_on_mqtt(&pc, 60000UL, ep + 58UL, 1U, 21UL, ep + 58UL));
+    assert(pump_ctrl_on_mqtt(&pc, 60000UL, ep + 58UL, 1U, sq0++, ep + 58UL));
     pump_ctrl_poll(&pc, &nv, 60000UL, true, true, ep + 58UL);
     assert(pc.pump_on && pc.fill_verified); // Reached level 1 -> passes 5-min failsafe!
-    assert(pump_ctrl_on_mqtt(&pc, 2000UL + PUMP_FILL_CHECK_MS, ep + 300UL, 1U, 22UL, ep + 300UL));
-    pump_ctrl_poll(&pc, &nv, 2000UL + PUMP_FILL_CHECK_MS + 10UL, true, true, ep + 305UL);
+    assert(pump_ctrl_on_mqtt(&pc, pump_start_ms + PUMP_FILL_CHECK_MS, ep + 308UL, 1U, sq0++, ep + 308UL));
+    pump_ctrl_poll(&pc, &nv, pump_start_ms + PUMP_FILL_CHECK_MS + 10UL, true, true, ep + 313UL);
     assert(pc.pump_on && pc.fault == PUMP_FAULT_NONE);
 
     // Case B: start at level 3 (Manual / Schedule) -> must reach level 4 within 5 min!
@@ -479,60 +601,63 @@ static void test_daily_fill_history_and_midnight_reset(void) {
     pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
 
     uint32_t ep = kDayStartUtc + 3600UL; // 01:00 IST
-    // 1. Auto-Low start at level 0 -> fills to level 5 in 480 s
-    assert(pump_ctrl_on_mqtt(&pc, 2000UL, ep, 0U, 1UL, ep));
-    pump_ctrl_poll(&pc, &nv, 2000UL, true, true, ep);
+    // 1. Auto-Low start at 2x level 0 -> fills to 4x level 5
+    uint32_t tf = 2000UL, epf = ep, sqf = 1UL;
+    feed_mqtt_rep(&pc, &nv, &tf, &epf, &sqf, 0U, PUMP_WLVL_ON_CONSEC);
     assert(pc.pump_on && pc.fill_hist.track_active);
-    assert(pump_ctrl_on_mqtt(&pc, 242000UL, ep + 240UL, 3U, 2UL, ep + 240UL));
+    assert(pump_ctrl_on_mqtt(&pc, 242000UL, ep + 240UL, 3U, sqf++, ep + 240UL));
     pump_ctrl_poll(&pc, &nv, 242000UL, true, true, ep + 240UL);
     assert(pc.pump_on && pc.fill_hist.track_active);
-    assert(pump_ctrl_on_mqtt(&pc, 482000UL, ep + 480UL, 5U, 3UL, ep + 480UL));
-    pump_ctrl_poll(&pc, &nv, 482000UL, true, true, ep + 480UL);
+    tf = 478000UL; epf = ep + 476UL;
+    feed_mqtt_rep(&pc, &nv, &tf, &epf, &sqf, 5U, PUMP_WLVL_OFF_CONSEC);
     assert(!pc.pump_on && !pc.fill_hist.track_active);
     assert(pump_ctrl_consume_fill_hist_dirty(&pc));
     assert(pc.fill_hist.count == 1U && pc.fill_hist.total_count == 1U);
 
     pump_fill_log_entry_t logs[PUMP_FILL_LOG_CAP]{};
     assert(pump_ctrl_get_fill_logs(&pc, logs, PUMP_FILL_LOG_CAP) == 1U);
-    assert(logs[0].start_epoch_s == ep && logs[0].end_epoch_s == (ep + 480UL) &&
-           logs[0].duration_s == 480U && logs[0].run_reason == RUN_REASON_AUTO_LOW);
+    assert(logs[0].start_epoch_s == (ep + 8UL) && logs[0].end_epoch_s == epf &&
+           logs[0].run_reason == RUN_REASON_AUTO_LOW);
 
-    // 2. Manual start at level 0 -> hits level 5 in 600 s, continues running -> logs once!
+    // 2. Manual start at level 0 -> hits 4x level 5, continues running -> logs once!
     pump_ctrl_set_op_mode(&pc, &nv, OP_MODE_MANUAL, 500000UL, ep + 498UL);
-    assert(pump_ctrl_on_mqtt(&pc, 501000UL, ep + 499UL, 0U, 4UL, ep + 499UL));
+    assert(pump_ctrl_on_mqtt(&pc, 501000UL, ep + 499UL, 0U, sqf++, ep + 499UL));
     assert(pump_ctrl_request_start(&pc, &nv, false, 502000UL, ep + 500UL));
-    assert(pump_ctrl_on_mqtt(&pc, 1102000UL, ep + 1100UL, 5U, 5UL, ep + 1100UL));
-    pump_ctrl_poll(&pc, &nv, 1102000UL, true, true, ep + 1100UL);
+    tf = 1098000UL; epf = ep + 1096UL; sqf = 30UL;
+    feed_mqtt_rep(&pc, &nv, &tf, &epf, &sqf, 5U, PUMP_WLVL_OFF_CONSEC);
     assert(pc.pump_on && pc.fill_hist.count == 2U && !pc.fill_hist.track_active);
-    pump_ctrl_poll(&pc, &nv, 1106000UL, true, true, ep + 1104UL);
+    pump_ctrl_poll(&pc, &nv, tf + 4000UL, true, true, epf + 4UL);
     assert(pc.fill_hist.count == 2U); // Staying ON past level 5 never double-logs!
-    assert(pump_ctrl_request_stop(&pc, &nv, 1110000UL, ep + 1108UL));
+    assert(pump_ctrl_request_stop(&pc, &nv, tf + 8000UL, epf + 8UL));
 
     // 3. Partial run (0 -> 3 -> user stop) & non-0 start (1 -> 5) MUST NOT log
-    assert(pump_ctrl_on_mqtt(&pc, 1111000UL, ep + 1109UL, 0U, 6UL, ep + 1109UL));
-    assert(pump_ctrl_request_start(&pc, &nv, true, 1112000UL, ep + 1110UL));
-    assert(pump_ctrl_on_mqtt(&pc, 1200000UL, ep + 1198UL, 3U, 7UL, ep + 1198UL));
-    assert(pump_ctrl_request_stop(&pc, &nv, 1201000UL, ep + 1199UL));
+    tf += 9000UL; epf += 9UL;
+    assert(pump_ctrl_on_mqtt(&pc, tf, epf, 0U, sqf++, epf));
+    assert(pump_ctrl_request_start(&pc, &nv, true, tf + 1000UL, epf + 1UL));
+    assert(pump_ctrl_on_mqtt(&pc, tf + 80000UL, epf + 80UL, 3U, sqf++, epf + 80UL));
+    assert(pump_ctrl_request_stop(&pc, &nv, tf + 81000UL, epf + 81UL));
     assert(pc.fill_hist.count == 2U);
-    assert(pump_ctrl_on_mqtt(&pc, 1210000UL, ep + 1208UL, 1U, 8UL, ep + 1208UL));
-    assert(pump_ctrl_request_start(&pc, &nv, true, 1211000UL, ep + 1209UL));
-    assert(pump_ctrl_on_mqtt(&pc, 1400000UL, ep + 1398UL, 5U, 9UL, ep + 1398UL));
-    pump_ctrl_poll(&pc, &nv, 1400000UL, true, true, ep + 1398UL);
+    assert(pump_ctrl_on_mqtt(&pc, tf + 90000UL, epf + 90UL, 1U, sqf++, epf + 90UL));
+    assert(pump_ctrl_request_start(&pc, &nv, true, tf + 91000UL, epf + 91UL));
+    tf += 91000UL; epf += 91UL;
+    feed_mqtt_rep(&pc, &nv, &tf, &epf, &sqf, 5U, PUMP_WLVL_OFF_CONSEC);
     assert(pc.fill_hist.count == 2U);
-    assert(pump_ctrl_request_stop(&pc, &nv, 1401000UL, ep + 1399UL));
+    assert(pump_ctrl_request_stop(&pc, &nv, tf + 1000UL, epf + 1UL));
 
     // 4. Fill starting at 23:55 IST and completing at 00:05 IST resets old logs at 12 AM IST
     uint32_t ep_2355 = kDayStartUtc + 86100UL;
     uint32_t ep_0005 = kDayStartUtc + 86700UL;
     pump_ctrl_set_op_mode(&pc, &nv, OP_MODE_AUTO, 1500000UL, ep_2355);
-    assert(pump_ctrl_on_mqtt(&pc, 1501000UL, ep_2355, 0U, 10UL, ep_2355));
-    pump_ctrl_poll(&pc, &nv, 1501000UL, true, true, ep_2355);
-    assert(pump_ctrl_on_mqtt(&pc, 2101000UL, ep_0005, 5U, 11UL, ep_0005));
-    pump_ctrl_poll(&pc, &nv, 2101000UL, true, true, ep_0005);
+    tf = 1497000UL; epf = ep_2355 - 4UL; sqf = 40UL;
+    feed_mqtt_rep(&pc, &nv, &tf, &epf, &sqf, 0U, PUMP_WLVL_ON_CONSEC);
+    assert(pc.pump_on);
+    tf = 2097000UL; epf = ep_0005 - 4UL; sqf = 50UL;
+    feed_mqtt_rep(&pc, &nv, &tf, &epf, &sqf, 5U, PUMP_WLVL_OFF_CONSEC);
     assert(pc.fill_hist.day_id == pump_ctrl_local_day_id(ep_0005, nullptr));
     assert(pc.fill_hist.count == 1U && pc.fill_hist.total_count == 1U);
     assert(pump_ctrl_get_fill_logs(&pc, logs, PUMP_FILL_LOG_CAP) == 1U);
-    assert(logs[0].duration_s == 600U && logs[0].start_epoch_s == ep_2355 && logs[0].end_epoch_s == ep_0005);
+    assert(logs[0].duration_s == 612U && logs[0].start_epoch_s == ep_2355 &&
+           logs[0].end_epoch_s == epf);
 
     // 5. Fill ring capacity (18 completions -> 16 stored, fits MQTT_FILL_PAYLOAD_MAX cleanly)
     uint32_t t_ms = 2200000UL;
@@ -540,11 +665,9 @@ static void test_daily_fill_history_and_midnight_reset(void) {
     uint32_t seq = 20UL;
     for (uint8_t k = 0U; k < 17U; k++) {
         t_ms += 10000UL; t_ep += 10UL;
-        assert(pump_ctrl_on_mqtt(&pc, t_ms, t_ep, 0U, seq++, t_ep));
-        pump_ctrl_poll(&pc, &nv, t_ms, true, true, t_ep);
+        feed_mqtt_rep(&pc, &nv, &t_ms, &t_ep, &seq, 0U, PUMP_WLVL_ON_CONSEC);
         t_ms += 60000UL; t_ep += 60UL;
-        assert(pump_ctrl_on_mqtt(&pc, t_ms, t_ep, 5U, seq++, t_ep));
-        pump_ctrl_poll(&pc, &nv, t_ms, true, true, t_ep);
+        feed_mqtt_rep(&pc, &nv, &t_ms, &t_ep, &seq, 5U, PUMP_WLVL_OFF_CONSEC);
     }
     assert(pc.fill_hist.count == PUMP_FILL_LOG_CAP && pc.fill_hist.total_count == 18U);
     char fbuf[MQTT_FILL_PAYLOAD_MAX];
@@ -580,11 +703,12 @@ static void test_daily_fill_history_and_midnight_reset(void) {
     nv_store_init(&nv);
     pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
     assert(pump_ctrl_on_mqtt(&pc, 2000UL, 0UL, 0U, 102UL, 0UL));
-    pump_ctrl_poll(&pc, &nv, 2000UL, true, false, 0UL);
+    assert(pump_ctrl_on_mqtt(&pc, 6000UL, 0UL, 0U, 103UL, 0UL));
+    pump_ctrl_poll(&pc, &nv, 6000UL, true, false, 0UL);
     assert(pc.pump_on && pc.fill_hist.track_active && pc.fill_hist.track_start_epoch_s == 0UL);
     (void)pump_ctrl_consume_fill_hist_dirty(&pc);
-    assert(pump_ctrl_on_mqtt(&pc, 12000UL, ep7 + 10UL, 0U, 103UL, ep7 + 10UL));
-    pump_ctrl_poll(&pc, &nv, 12000UL, true, true, ep7 + 10UL);
+    assert(pump_ctrl_on_mqtt(&pc, 16000UL, ep7 + 10UL, 0U, 104UL, ep7 + 10UL));
+    pump_ctrl_poll(&pc, &nv, 16000UL, true, true, ep7 + 10UL);
     assert(pc.fill_hist.track_start_epoch_s == ep7 && pump_ctrl_consume_fill_hist_dirty(&pc));
 
     // 16 worst-case lockout entries fit cleanly inside MQTT_FILL_PAYLOAD_MAX
@@ -619,12 +743,13 @@ static void test_daily_fill_history_and_midnight_reset(void) {
     nv_store_init(&nv);
     pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
     assert(pump_ctrl_on_mqtt(&pc, 2000UL, 0UL, 0U, 201UL, 0UL));
-    pump_ctrl_poll(&pc, &nv, 2000UL, true, false, 0UL);
-    assert(pump_ctrl_on_mqtt(&pc, 2000UL + PUMP_FILL_CHECK_MS - 1000UL, 0UL, 0U, 202UL, 0UL));
-    pump_ctrl_poll(&pc, &nv, 2000UL + PUMP_FILL_CHECK_MS, true, false, 0UL);
+    assert(pump_ctrl_on_mqtt(&pc, 6000UL, 0UL, 0U, 202UL, 0UL));
+    pump_ctrl_poll(&pc, &nv, 6000UL, true, false, 0UL);
+    assert(pump_ctrl_on_mqtt(&pc, 6000UL + PUMP_FILL_CHECK_MS - 1000UL, 0UL, 0U, 203UL, 0UL));
+    pump_ctrl_poll(&pc, &nv, 6000UL + PUMP_FILL_CHECK_MS, true, false, 0UL);
     assert(pc.fill_hist.lockout_count == 1U && pc.fill_hist.count == 1U);
     assert((pc.fill_hist.entries[0].flags & PUMP_FILL_FLAG_EPOCH_SYNC) == 0U);
-    fn = mqtt_format_fill_history_jsonl(fbuf, sizeof(fbuf), &pc, false, 0UL, 2000UL + PUMP_FILL_CHECK_MS);
+    fn = mqtt_format_fill_history_jsonl(fbuf, sizeof(fbuf), &pc, false, 0UL, 6000UL + PUMP_FILL_CHECK_MS);
     assert(fn > 50U && strstr(fbuf, "\"st\":0,\"en\":0,\"dur\":300") != nullptr &&
            strstr(fbuf, "\"flt\":\"no_fill_5m\"") != nullptr);
 
@@ -658,6 +783,83 @@ static void test_daily_fill_history_and_midnight_reset(void) {
     assert(rx_miss.hello_acked && rx_miss.rtt_valid && rx_miss.ping_miss_streak == 2U);
     espnow_rx_record_ping_miss(&rx_miss);
     assert(!rx_miss.hello_acked && !rx_miss.rtt_valid && rx_miss.ping_miss_streak == 3U);
+}
+
+static void test_consecutive_debouncing_mqtt_espnow_and_ulvl(void) {
+    nv_store_test_reset();
+    nv_store_t nv;
+    nv_store_init(&nv);
+    pump_ctrl_t pc;
+    pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
+    uint32_t ep = kDayStartUtc + 3600UL; // 01:00 IST
+
+    // 1. Single glitch 0 -> 1 -> 0 must NOT start pump
+    assert(pump_ctrl_on_mqtt(&pc, 2000UL, ep, 0U, 1UL, ep));
+    pump_ctrl_poll(&pc, &nv, 2000UL, true, true, ep);
+    assert(!pc.pump_on && pc.wlvl_trk.on_streak == 1U);
+    assert(pump_ctrl_on_mqtt(&pc, 6000UL, ep + 4UL, 1U, 2UL, ep + 4UL));
+    assert(pc.wlvl_trk.on_streak == 0U);
+    assert(pump_ctrl_on_mqtt(&pc, 10000UL, ep + 8UL, 0U, 3UL, ep + 8UL));
+    pump_ctrl_poll(&pc, &nv, 10000UL, true, true, ep + 8UL);
+    assert(!pc.pump_on && pc.wlvl_trk.on_streak == 1U);
+
+    // 2. Null wlvl frame resets streak; ulvl tracks independently without interfering
+    watlvl_rx_t rx_null{};
+    const char *j_null = "{\"ep\":1796239812,\"wlvl\":null,\"ulvl\":0,\"mm\":1200,\"seq\":4}";
+    assert(mqtt_parse_watlvl_frame(reinterpret_cast<const uint8_t *>(j_null), strlen(j_null), &rx_null));
+    assert(!rx_null.has_wlvl && rx_null.has_ulvl && rx_null.ulvl == 0U && rx_null.seq == 4UL);
+    assert(!pump_ctrl_on_mqtt_frame(&pc, 14000UL, ep + 12UL, &rx_null));
+    assert(pc.wlvl_trk.on_streak == 0U && pc.ulvl_trk.on_streak == 1U);
+
+    // 3. Same-seq promotion (ESP-NOW seq=5 arrives before MQTT seq=5): MUST NOT double-count!
+    watlvl_espnow_pkt_t epkt{};
+    espnow_pack_watlvl(&epkt, 5UL, ep + 16UL, 0U, false, true, true, 0U);
+    assert(pump_ctrl_on_espnow(&pc, 30000UL, ep + 16UL, &epkt));
+    assert(pc.wlvl_trk.on_streak == 1U && pc.ulvl_trk.on_streak == 2U);
+    watlvl_rx_t rx5 = { true, 0U, true, 0U, 5UL, static_cast<uint32_t>(ep + 16UL) };
+    assert(pump_ctrl_on_mqtt_frame(&pc, 30050UL, ep + 16UL, &rx5)); // Promotes to MQTT only
+    pump_ctrl_poll(&pc, &nv, 30050UL, true, true, ep + 16UL);
+    assert(pc.active_src == LVL_SRC_MQTT && pc.wlvl_trk.on_streak == 1U && !pc.pump_on);
+
+    // 4. Failover from MQTT (seq=5) to ESP-NOW (seq=6) completes 2 consecutive 0s -> Auto ON
+    espnow_pack_watlvl(&epkt, 6UL, ep + 30UL, 0U, false, true, true, 0U);
+    assert(pump_ctrl_on_espnow(&pc, 44000UL, ep + 30UL, &epkt));
+    pump_ctrl_poll(&pc, &nv, 44000UL, false, true, ep + 30UL);
+    assert(pc.pump_on && pc.run_reason == RUN_REASON_AUTO_LOW && pc.wlvl_trk.on_streak == 2U);
+
+    // 5. Auto OFF requires 4 consecutive 5s across ESP-NOW/MQTT; 5,5,5,4 resets streak
+    espnow_pack_watlvl(&epkt, 7UL, ep + 34UL, 5U, false, true, true, 5U);
+    assert(pump_ctrl_on_espnow(&pc, 48000UL, ep + 34UL, &epkt));
+    espnow_pack_watlvl(&epkt, 8UL, ep + 38UL, 5U, false, true, true, 5U);
+    assert(pump_ctrl_on_espnow(&pc, 52000UL, ep + 38UL, &epkt));
+    espnow_pack_watlvl(&epkt, 9UL, ep + 42UL, 5U, false, true, true, 5U);
+    assert(pump_ctrl_on_espnow(&pc, 56000UL, ep + 42UL, &epkt));
+    pump_ctrl_poll(&pc, &nv, 56000UL, false, true, ep + 42UL);
+    assert(pc.pump_on && pc.wlvl_trk.off_streak == 3U);
+    assert(pump_ctrl_on_mqtt(&pc, 60000UL, ep + 46UL, 4U, 10UL, ep + 46UL));
+    assert(pc.wlvl_trk.off_streak == 0U && pc.pump_on);
+
+    uint32_t t = 60000UL, e = ep + 46UL, sq = 11UL;
+    feed_mqtt_rep(&pc, &nv, &t, &e, &sq, 5U, PUMP_WLVL_OFF_CONSEC - 1U);
+    assert(pc.pump_on);
+    feed_mqtt_rep(&pc, &nv, &t, &e, &sq, 5U, 1U);
+    assert(!pc.pump_on && pc.wlvl_trk.off_streak == PUMP_WLVL_OFF_CONSEC);
+
+    // 6. After > 20 s hold timeout resets trackers, delayed < 30 s MQTT with same seq re-seeds cleanly
+    t += WATLVL_HOLD_TIMEOUT_MS + 1000UL;
+    e += (WATLVL_HOLD_TIMEOUT_MS / 1000UL) + 1UL;
+    pump_ctrl_poll(&pc, &nv, t, false, true, e);
+    assert(!pc.lvl_valid && !pc.wlvl_trk.valid && !pc.ulvl_trk.valid);
+    espnow_pack_watlvl(&epkt, sq, e, 2U, false, true, true, 2U);
+    assert(pump_ctrl_on_espnow(&pc, t, e, &epkt));
+    assert(pc.lvl_valid && pc.wlvl_trk.valid && pc.active_src == LVL_SRC_ESPNOW);
+    t += WATLVL_HOLD_TIMEOUT_MS + 1000UL;
+    e += (WATLVL_HOLD_TIMEOUT_MS / 1000UL) + 1UL;
+    pump_ctrl_poll(&pc, &nv, t, false, true, e);
+    assert(!pc.lvl_valid && !pc.wlvl_trk.valid && !pc.ulvl_trk.valid);
+    watlvl_rx_t rx_reseed = { true, 2U, true, 2U, sq, e };
+    assert(pump_ctrl_on_mqtt_frame(&pc, t + 50UL, e, &rx_reseed));
+    assert(pc.lvl_valid && pc.wlvl_trk.valid && pc.active_src == LVL_SRC_MQTT);
 }
 
 static void test_adversarial_fuzz(void) {
@@ -701,6 +903,7 @@ int main(void) {
     test_mqtt_jsonl_and_cmd_security();
     test_phase2_safety_and_universal_fill_regressions();
     test_daily_fill_history_and_midnight_reset();
+    test_consecutive_debouncing_mqtt_espnow_and_ulvl();
     test_adversarial_fuzz();
     printf("ALL PUMP CONTROLLER UNIT & ADVERSARIAL TESTS PASSED\n");
     return 0;

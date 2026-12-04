@@ -105,6 +105,7 @@ pump_cmd_t  mqtt_parse_cmd_payload(const uint8_t *data, size_t len);
 bool        mqtt_parse_watlvl_payload(const uint8_t *data, size_t len,
                                       uint8_t *lvl_out, uint32_t *seq_out,
                                       uint32_t *ep_out);
+bool        mqtt_parse_watlvl_frame(const uint8_t *data, size_t len, watlvl_rx_t *out);
 bool        mqtt_parse_mac_payload(const uint8_t *data, size_t len, uint8_t mac_out[6]);
 
 size_t      mqtt_format_telemetry_jsonl(char *buf, size_t cap,

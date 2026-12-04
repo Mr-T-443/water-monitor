@@ -18,6 +18,9 @@
 #define INA_EXPECTED_DIE    0x3220U
 #define INA_BUS_MAX_MV      32760U
 
+static_assert((INA3221_WIN_CAP & (INA3221_WIN_CAP - 1U)) == 0U,
+              "INA3221_WIN_CAP must be a power of 2");
+
 void ina3221_mgr_init(ina3221_mgr_t *ctx, uint32_t now_ms) {
     if (!ctx) return;
     memset(ctx, 0, sizeof(*ctx));
@@ -49,6 +52,7 @@ int16_t ina3221_raw_shunt_to_0p01mv(int16_t raw_reg) {
 
 int32_t ina3221_calc_cur_0p1ma(int16_t shunt_0p01mv, uint16_t shunt_mohm) {
     if (shunt_mohm == 0U) return 0L;
+    if (shunt_mohm == 100U) return static_cast<int32_t>(shunt_0p01mv);
     // I(0.1mA) = (shunt_0p01mv * 100) / shunt_mohm (rounded half away from zero)
     int32_t num = static_cast<int32_t>(shunt_0p01mv) * 100L;
     int32_t half = static_cast<int32_t>(shunt_mohm >> 1);
@@ -63,30 +67,12 @@ int32_t ina3221_calc_pwr_mw(uint16_t bus_mv, int32_t cur_0p1ma) {
     return -static_cast<int32_t>(((-prod) + 5000LL) / 10000LL);
 }
 
-static uint16_t trimmed_mean_u16(const uint16_t *win, uint8_t cnt) {
-    uint16_t s[INA3221_WIN_CAP];
+template <typename T>
+static T trimmed_mean_t(const T *win, uint8_t cnt) {
+    T s[INA3221_WIN_CAP];
     for (uint8_t i = 0U; i < cnt; i++) s[i] = win[i];
     for (uint8_t i = 1U; i < cnt; i++) {
-        uint16_t key = s[i];
-        uint8_t j = i;
-        while (j > 0U && s[j - 1U] > key) {
-            s[j] = s[j - 1U];
-            j--;
-        }
-        s[j] = key;
-    }
-    uint8_t trim = (cnt >= 4U) ? static_cast<uint8_t>(cnt >> 2) : 0U;
-    uint32_t sum = 0UL;
-    uint8_t kept = static_cast<uint8_t>(cnt - (trim * 2U));
-    for (uint8_t i = trim; i < static_cast<uint8_t>(cnt - trim); i++) sum += s[i];
-    return static_cast<uint16_t>((sum + (kept >> 1)) / kept);
-}
-
-static int16_t trimmed_mean_i16(const int16_t *win, uint8_t cnt) {
-    int16_t s[INA3221_WIN_CAP];
-    for (uint8_t i = 0U; i < cnt; i++) s[i] = win[i];
-    for (uint8_t i = 1U; i < cnt; i++) {
-        int16_t key = s[i];
+        T key = s[i];
         uint8_t j = i;
         while (j > 0U && s[j - 1U] > key) {
             s[j] = s[j - 1U];
@@ -97,9 +83,9 @@ static int16_t trimmed_mean_i16(const int16_t *win, uint8_t cnt) {
     uint8_t trim = (cnt >= 4U) ? static_cast<uint8_t>(cnt >> 2) : 0U;
     int32_t sum = 0L;
     uint8_t kept = static_cast<uint8_t>(cnt - (trim * 2U));
-    for (uint8_t i = trim; i < static_cast<uint8_t>(cnt - trim); i++) sum += s[i];
-    return static_cast<int16_t>((sum >= 0L) ? ((sum + (kept >> 1)) / kept)
-                                            : ((sum - (kept >> 1)) / kept));
+    for (uint8_t i = trim; i < static_cast<uint8_t>(cnt - trim); i++) sum += static_cast<int32_t>(s[i]);
+    return static_cast<T>((sum >= 0L) ? ((sum + (kept >> 1)) / kept)
+                                      : ((sum - (kept >> 1)) / kept));
 }
 
 bool ina3221_feed_raw_sample(ina3221_mgr_t *ctx, uint8_t ch,
@@ -109,11 +95,11 @@ bool ina3221_feed_raw_sample(ina3221_mgr_t *ctx, uint8_t ch,
 
     r->bus_win[r->win_idx]   = ina3221_raw_bus_to_mv(raw_bus);
     r->shunt_win[r->win_idx] = ina3221_raw_shunt_to_0p01mv(raw_shunt);
-    r->win_idx = static_cast<uint8_t>((r->win_idx + 1U) % INA3221_WIN_CAP);
+    r->win_idx = static_cast<uint8_t>((r->win_idx + 1U) & (INA3221_WIN_CAP - 1U));
     if (r->win_cnt < INA3221_WIN_CAP) r->win_cnt++;
 
-    r->bus_mv       = trimmed_mean_u16(r->bus_win, r->win_cnt);
-    r->shunt_0p01mv = trimmed_mean_i16(r->shunt_win, r->win_cnt);
+    r->bus_mv       = trimmed_mean_t<uint16_t>(r->bus_win, r->win_cnt);
+    r->shunt_0p01mv = trimmed_mean_t<int16_t>(r->shunt_win, r->win_cnt);
     r->cur_0p1ma    = ina3221_calc_cur_0p1ma(r->shunt_0p01mv, INA3221_SHUNT_MOHM);
     r->pwr_mw       = ina3221_calc_pwr_mw(r->bus_mv, r->cur_0p1ma);
     r->valid        = true;
@@ -204,8 +190,8 @@ static bool probe_addr(uint8_t addr) {
 }
 
 static void poll_ina_probe(ina3221_mgr_t *ctx, uint32_t now_ms) {
-    uint8_t cand = kInaAddrs[ctx->addr_idx % 4U];
-    ctx->addr_idx = static_cast<uint8_t>((ctx->addr_idx + 1U) % 4U);
+    uint8_t cand = kInaAddrs[ctx->addr_idx & 3U];
+    ctx->addr_idx = static_cast<uint8_t>((ctx->addr_idx + 1U) & 3U);
 
     if (probe_addr(cand)) {
         ctx->addr = cand;

@@ -78,6 +78,22 @@ typedef struct {
 } pump_fill_hist_t;
 
 typedef struct {
+    bool     has_wlvl;
+    uint8_t  wlvl;
+    bool     has_ulvl;
+    uint8_t  ulvl;
+    uint32_t seq;
+    uint32_t epoch_s;
+} watlvl_rx_t;
+
+typedef struct {
+    uint8_t on_streak;    // Consecutive valid readings == PUMP_AUTO_START_LVL (0)
+    uint8_t off_streak;   // Consecutive valid readings >= PUMP_AUTO_STOP_LVL (5)
+    uint8_t last_lvl;     // Latest valid level (0..5)
+    bool    valid;
+} lvl_consec_t;
+
+typedef struct {
     // Water-level arbitration state
     lvl_source_t      active_src;
     uint8_t           level;
@@ -92,6 +108,8 @@ typedef struct {
     uint32_t          espnow_ignored_mqtt;
     uint32_t          dup_drops;
     uint32_t          stale_drops;
+    lvl_consec_t      wlvl_trk;
+    lvl_consec_t      ulvl_trk;
 
     // Operating mode & pump execution state
     op_mode_t         op_mode;
@@ -114,6 +132,8 @@ typedef struct {
     // Daily schedule, power-loss recovery & daily RAM 0->5 fill history
     bool              recovery_pending;
     uint32_t          last_sched_day_id;
+    uint8_t           sched_done_mask;
+    uint8_t           active_sched_mask;
     pump_fill_hist_t  fill_hist;
 
     // Bounded event ring (drained by mqtt_mgr to /events JSONL)
@@ -132,11 +152,14 @@ void         pump_ctrl_init(pump_ctrl_t *ctx, nv_store_t *nv, op_mode_t initial_
                             uint32_t now_ms);
 bool         pump_ctrl_on_mqtt(pump_ctrl_t *ctx, uint32_t now_ms, uint32_t local_epoch_s,
                                uint8_t level, uint32_t seq, uint32_t msg_epoch_s);
+bool         pump_ctrl_on_mqtt_frame(pump_ctrl_t *ctx, uint32_t now_ms, uint32_t local_epoch_s,
+                                     const watlvl_rx_t *rx);
 bool         pump_ctrl_on_espnow(pump_ctrl_t *ctx, uint32_t now_ms, uint32_t local_epoch_s,
                                  const watlvl_espnow_pkt_t *pkt);
 
 void         pump_ctrl_set_op_mode(pump_ctrl_t *ctx, nv_store_t *nv, op_mode_t mode,
                                    uint32_t now_ms, uint32_t epoch_s = 0UL);
+bool         pump_ctrl_can_manual_start(const pump_ctrl_t *ctx);
 bool         pump_ctrl_request_start(pump_ctrl_t *ctx, nv_store_t *nv, bool from_mqtt,
                                      uint32_t now_ms, uint32_t epoch_s = 0UL);
 bool         pump_ctrl_request_stop(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms,
@@ -156,6 +179,7 @@ uint32_t     pump_ctrl_current_run_s(const pump_ctrl_t *ctx, uint32_t now_ms);
 uint32_t     pump_ctrl_fault_rem_s(const pump_ctrl_t *ctx, uint32_t now_ms,
                                    bool epoch_valid, uint32_t epoch_s);
 uint32_t     pump_ctrl_local_day_id(uint32_t epoch_s, uint32_t *sec_of_day_out);
+uint8_t      pump_ctrl_sched_due_mask(uint32_t sec_of_day);
 
 #ifndef UNIT_TEST_HOST
 void pump_ssr_hw_init(void);

@@ -42,7 +42,7 @@ static uint16_t push_adc_filter(input_mgr_t *ctx, uint16_t raw_adc) {
     uint16_t med = median_u16(ctx->adc_med_ring, ctx->adc_med_cnt);
 
     ctx->adc_avg_ring[ctx->adc_avg_idx] = med;
-    ctx->adc_avg_idx = (uint8_t)((ctx->adc_avg_idx + 1U) % 4U);
+    ctx->adc_avg_idx = static_cast<uint8_t>((ctx->adc_avg_idx + 1U) & 3U);
     if (ctx->adc_avg_cnt < 4U) ctx->adc_avg_cnt++;
 
     uint32_t sum = 0UL;

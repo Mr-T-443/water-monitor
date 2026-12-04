@@ -86,11 +86,20 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 #define NTP_RETRY_UNSYNCED_MS   60000UL     // Retry every 60 s until synced
 #define MIN_VALID_EPOCH         1700000000UL
 
-// Daily scheduled fill (default 07:00 IST = UTC+5:30; edit before compiling)
+// Daily scheduled fills (07:00, 15:00, 21:00 IST = UTC+5:30; edit before compiling)
 #define SCHEDULE_ENABLED        1
-#define SCHEDULE_HOUR           7U          // 0..23 local hour
-#define SCHEDULE_MINUTE         0U          // 0..59 local minute
+#define SCHEDULE_SLOT_COUNT     3U
+#define SCHEDULE_SLOT_0_HOUR    7U          // 07:00 IST (7:00 AM)
+#define SCHEDULE_SLOT_0_MIN     0U
+#define SCHEDULE_SLOT_1_HOUR    15U         // 15:00 IST (3:00 PM)
+#define SCHEDULE_SLOT_1_MIN     0U
+#define SCHEDULE_SLOT_2_HOUR    21U         // 21:00 IST (9:00 PM)
+#define SCHEDULE_SLOT_2_MIN     0U
+#define SCHEDULE_ALL_MASK       ((uint8_t)((1U << SCHEDULE_SLOT_COUNT) - 1U))
 #define SCHEDULE_TZ_OFFSET_S    19800L      // +05:30 IST (+19800 s)
+// Slot 0 compatibility aliases
+#define SCHEDULE_HOUR           SCHEDULE_SLOT_0_HOUR
+#define SCHEDULE_MINUTE         SCHEDULE_SLOT_0_MIN
 
 /* ============================================================================
  * 4. NON-BLOCKING JSONL MQTT CONFIGURATION & FAILOVER BROKERS
@@ -217,12 +226,24 @@ static_assert(PUMP_SSR_PIN != 0U && PUMP_SSR_PIN != 1U &&
 
 #define PUMP_AUTO_START_LVL      0U          // Auto start when tank reaches level 0 (Empty)
 #define PUMP_AUTO_STOP_LVL       5U          // Auto & scheduled stop at level 5 (100% Full)
-#define PUMP_SCHED_MAX_START_LVL 4U          // 7 AM schedule starts if level <= 4
+#define PUMP_SCHED_MAX_START_LVL 4U          // Scheduled fills (07:00/15:00/21:00) start if level <= 4
+#define PUMP_WLVL_ON_CONSEC      2U          // Consecutive valid wlvl==0 readings before Auto ON
+#define PUMP_WLVL_OFF_CONSEC     4U          // Consecutive valid wlvl==5 readings before Auto OFF
+#define PUMP_ULVL_ON_CONSEC      2U          // Consecutive valid ulvl==0 readings (future ultrasonic)
+#define PUMP_ULVL_OFF_CONSEC     4U          // Consecutive valid ulvl==5 readings (future ultrasonic)
+#define PUMP_ULVL_ENABLED        0           // 0 = track ulvl passively (wlvl controls); 1 = allow ulvl fallback
 #define PUMP_MIN_FILL_LVL_STEP   1U          // Universal: must rise >= +1 level within 5 min
 #define PUMP_FILL_CHECK_MS       300000UL    // 5-minute filling verification window
 #define PUMP_MAX_RUN_MS          1800000UL   // 30-minute maximum continuous runtime
 #define PUMP_FAULT_LOCKOUT_MS    10800000UL  // 3-hour fault persistence unless manually acked
 #define PUMP_FILL_LOG_CAP        16U         // Compact RAM daily 0->5 fill log capacity (12 AM reset)
+
+#ifdef __cplusplus
+static_assert(PUMP_WLVL_ON_CONSEC  >= 1U && PUMP_WLVL_ON_CONSEC  <= 30U, "Invalid PUMP_WLVL_ON_CONSEC");
+static_assert(PUMP_WLVL_OFF_CONSEC >= 1U && PUMP_WLVL_OFF_CONSEC <= 30U, "Invalid PUMP_WLVL_OFF_CONSEC");
+static_assert(PUMP_ULVL_ON_CONSEC  >= 1U && PUMP_ULVL_ON_CONSEC  <= 30U, "Invalid PUMP_ULVL_ON_CONSEC");
+static_assert(PUMP_ULVL_OFF_CONSEC >= 1U && PUMP_ULVL_OFF_CONSEC <= 30U, "Invalid PUMP_ULVL_OFF_CONSEC");
+#endif
 
 /* ============================================================================
  * 8. ADC MODE SWITCH & DIGITAL BUTTON FILTERING / HOLD TIMING

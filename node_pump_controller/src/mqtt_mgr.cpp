@@ -15,6 +15,11 @@
 #define snprintf_P snprintf
 #endif
 
+static_assert((MQTT_TEL_OUTBOX_SLOTS & (MQTT_TEL_OUTBOX_SLOTS - 1U)) == 0U,
+              "MQTT_TEL_OUTBOX_SLOTS must be power of 2");
+static_assert((MQTT_EVT_OUTBOX_SLOTS & (MQTT_EVT_OUTBOX_SLOTS - 1U)) == 0U,
+              "MQTT_EVT_OUTBOX_SLOTS must be power of 2");
+
 static const char *const kBrokerHosts[MQTT_BROKER_COUNT] = {
     MQTT_BROKER_1,
     MQTT_BROKER_2,
@@ -135,34 +140,59 @@ static bool parse_u32_field(const char *json, const char *key, uint32_t *out) {
     return true;
 }
 
-static bool parse_watlvl_number(const char *json, uint8_t *lvl_out) {
-    uint32_t lvl = 0UL;
-    if (!parse_u32_field(json, "\"wlvl\"", &lvl) &&
-        !parse_u32_field(json, "\"lvl\"", &lvl)) {
+static bool parse_opt_lvl_field(const char *json, const char *key,
+                                bool *has_out, uint8_t *lvl_out, bool *seen_out) {
+    const char *p = find_top_level_key_val(json, key);
+    if (!p) return true;
+    if (seen_out) *seen_out = true;
+    if (strncmp(p, "null", 4U) == 0 && has_json_delim(p + 4U)) {
+        *has_out = false;
+        return true;
+    }
+    uint32_t v = 0UL;
+    if (!parse_u32_field(json, key, &v) || v > 5UL) return false;
+    *has_out = true;
+    *lvl_out = static_cast<uint8_t>(v);
+    return true;
+}
+
+static bool parse_watlvl_lvl_fields(const char *p, watlvl_rx_t *tmp) {
+    bool seen_wlvl = false, seen_lvl = false, seen_ulvl = false;
+    if (!parse_opt_lvl_field(p, "\"wlvl\"", &tmp->has_wlvl, &tmp->wlvl, &seen_wlvl)) return false;
+    if (!seen_wlvl &&
+        !parse_opt_lvl_field(p, "\"lvl\"", &tmp->has_wlvl, &tmp->wlvl, &seen_lvl)) {
         return false;
     }
-    if (lvl > 5UL) return false;
-    *lvl_out = static_cast<uint8_t>(lvl);
+    if (!parse_opt_lvl_field(p, "\"ulvl\"", &tmp->has_ulvl, &tmp->ulvl, &seen_ulvl)) return false;
+    return seen_wlvl || seen_lvl || seen_ulvl;
+}
+
+bool mqtt_parse_watlvl_frame(const uint8_t *data, size_t len, watlvl_rx_t *out) {
+    if (!data || !out || len < 7U || len > 160U) return false;
+    char buf[161];
+    memcpy(buf, data, len);
+    buf[len] = '\0';
+
+    const char *p = skip_json_ws(buf);
+    if (*p != '{') return false;
+
+    watlvl_rx_t tmp{};
+    if (!parse_watlvl_lvl_fields(p, &tmp)) return false;
+
+    (void)parse_u32_field(p, "\"seq\"", &tmp.seq);
+    (void)parse_u32_field(p, "\"ep\"", &tmp.epoch_s);
+    *out = tmp;
     return true;
 }
 
 bool mqtt_parse_watlvl_payload(const uint8_t *data, size_t len,
                                uint8_t *lvl_out, uint32_t *seq_out,
                                uint32_t *ep_out) {
-    if (!data || !lvl_out || len < 7U || len > 160U) return false;
-    char buf[161];
-    memcpy(buf, data, len);
-    buf[len] = '\0';
-
-    const char *p = skip_json_ws(buf);
-    if (*p != '{' || !parse_watlvl_number(p, lvl_out)) return false;
-
-    uint32_t seq = 0UL;
-    uint32_t ep = 0UL;
-    (void)parse_u32_field(p, "\"seq\"", &seq);
-    (void)parse_u32_field(p, "\"ep\"", &ep);
-    if (seq_out) *seq_out = seq;
-    if (ep_out) *ep_out = ep;
+    watlvl_rx_t rx{};
+    if (!lvl_out || !mqtt_parse_watlvl_frame(data, len, &rx) || !rx.has_wlvl) return false;
+    *lvl_out = rx.wlvl;
+    if (seq_out) *seq_out = rx.seq;
+    if (ep_out) *ep_out = rx.epoch_s;
     return true;
 }
 
@@ -227,25 +257,37 @@ pump_cmd_t mqtt_parse_cmd_payload(const uint8_t *data, size_t len) {
 /* ============================================================================
  * 2. ZERO-FLOAT FIXED-POINT JSONL FORMATTERS (/telemetry, /events, /mac, /fill_history)
  * ========================================================================== */
+static size_t append_u32_raw(char *dst, size_t cap, uint32_t v) {
+    char tmp[10];
+    uint8_t n = 0U;
+    do {
+        tmp[n++] = static_cast<char>('0' + (v % 10UL));
+        v /= 10UL;
+    } while (v != 0UL);
+    if (static_cast<size_t>(n) >= cap) return 0U;
+    for (uint8_t i = 0U; i < n; i++) dst[i] = tmp[n - 1U - i];
+    return static_cast<size_t>(n);
+}
+
 static size_t append_fixed_dec(char *dst, size_t cap, int32_t val, uint32_t scale, uint8_t dec) {
+    if (cap < static_cast<size_t>(dec) + 4U) return 0U;
+    size_t pos = 0U;
     bool neg = (val < 0L);
     uint32_t mag = neg ? static_cast<uint32_t>(-static_cast<int64_t>(val))
                        : static_cast<uint32_t>(val);
-    uint32_t whole = mag / scale;
-    uint32_t frac  = mag % scale;
-
-    int n = 0;
-    if (dec == 1U) {
-        n = snprintf_P(dst, cap, PSTR("%s%lu.%01lu"), neg ? "-" : "",
-                       (unsigned long)whole, (unsigned long)frac);
-    } else if (dec == 2U) {
-        n = snprintf_P(dst, cap, PSTR("%s%lu.%02lu"), neg ? "-" : "",
-                       (unsigned long)whole, (unsigned long)frac);
-    } else {
-        n = snprintf_P(dst, cap, PSTR("%s%lu.%03lu"), neg ? "-" : "",
-                       (unsigned long)whole, (unsigned long)frac);
+    if (neg) dst[pos++] = '-';
+    size_t wn = append_u32_raw(dst + pos, cap - pos, mag / scale);
+    if (wn == 0U || pos + wn + 1U + dec >= cap) return 0U;
+    pos += wn;
+    dst[pos++] = '.';
+    uint32_t frac = mag % scale;
+    for (uint8_t i = dec; i > 0U; i--) {
+        dst[pos + i - 1U] = static_cast<char>('0' + (frac % 10UL));
+        frac /= 10UL;
     }
-    return (n > 0 && static_cast<size_t>(n) < cap) ? static_cast<size_t>(n) : 0U;
+    pos += dec;
+    dst[pos] = '\0';
+    return pos;
 }
 
 static size_t format_ina_rail(char *dst, size_t cap, const char *name, const ina_rail_t *r) {
@@ -289,19 +331,15 @@ static size_t format_ina_block(char *dst, size_t cap, const ina3221_mgr_t *ina) 
 
 static const char kTelHeadFmt[] PROGMEM =
     "{\"ep\":%lu,\"host\":\"%s.local\",\"ip\":\"%u.%u.%u.%u\","
-    "\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"rssi\":%ld,\"gw_ms\":%s,\"up\":%lu,"
+    "\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"rssi\":%ld,\"gw_ms\":%s,\"up\":%lu,\"rbt\":%lu,"
     "\"mem\":[%lu,%lu],\"mode\":\"%s\",\"adc\":%u,\"lvl\":%s,\"src\":\"%s\","
     "\"seq\":%lu,\"pump\":%u,\"reason\":\"%s\",\"run_s\":%lu,\"fault\":\"%s\","
-    "\"flt_rem\":%lu,\"flt_cnt\":%lu,\"sched_day\":%lu,\"rec\":%u,"
+    "\"flt_rem\":%lu,\"flt_cnt\":%lu,\"sched_day\":%lu,\"sched_mask\":%u,\"rec\":%u,"
     "\"espnow\":\"%s\",\"en_ack\":%u,\"en_rtt\":%s,\"mrx\":%lu,\"erx\":%lu,\"dup\":%lu,"
     "\"stale\":%lu,\"pok\":%lu,\"drop\":%lu,\"ina\":%s}\n";
 
 static void fmt_opt_0p1ms(char *dst, size_t cap, bool valid, uint16_t tenths) {
-    if (valid) {
-        snprintf_P(dst, cap, PSTR("%u.%u"),
-                   static_cast<unsigned>(tenths / 10U),
-                   static_cast<unsigned>(tenths % 10U));
-    } else {
+    if (!valid || append_fixed_dec(dst, cap, static_cast<int32_t>(tenths), 10UL, 1U) == 0U) {
         (void)format_null_str(dst, cap);
     }
 }
@@ -312,20 +350,33 @@ typedef struct {
     char           en_rtt_str[10];
     char           ina_str[220];
     uint32_t       used_ram;
+    uint32_t       rem_rbt;
     uint32_t       ep_out;
     uint16_t       adc_val;
+    uint8_t        sched_mask;
     unsigned       en_ack;
     const uint8_t *mac;
 } tel_fmt_vals_t;
+
+static uint8_t resolve_sched_mask_tel(const pump_tel_snap_t *snap) {
+    if (snap->epoch_valid && snap->epoch_s >= MIN_VALID_EPOCH &&
+        pump_ctrl_local_day_id(snap->epoch_s, nullptr) > snap->pump->last_sched_day_id) {
+        return 0U;
+    }
+    return snap->pump->sched_done_mask;
+}
 
 static void resolve_tel_fields(const pump_tel_snap_t *snap, tel_fmt_vals_t *v) {
     static const uint8_t kZeroMac[6] = {0};
     v->mac = snap->espnow ? snap->espnow->self_mac : kZeroMac;
     v->used_ram = (ESP_DRAM_TOTAL_BYTES > snap->free_heap)
         ? (ESP_DRAM_TOTAL_BYTES - snap->free_heap) : 0UL;
+    v->rem_rbt = (snap->uptime_s < ESP_REBOOT_UPTIME_S)
+        ? (ESP_REBOOT_UPTIME_S - snap->uptime_s) : 0UL;
     v->ep_out  = snap->epoch_valid ? snap->epoch_s : 0UL;
     v->adc_val = snap->input ? snap->input->adc_filtered : 0U;
     v->en_ack  = (snap->espnow && snap->espnow->hello_acked) ? 1U : 0U;
+    v->sched_mask = resolve_sched_mask_tel(snap);
 
     uint16_t gw_rtt = 0U, en_rtt = 0U;
     bool gw_ok = wifi_mgr_gw_rtt_0p1ms(snap->wifi, &gw_rtt);
@@ -365,6 +416,7 @@ size_t mqtt_format_telemetry_jsonl(char *buf, size_t cap, const mqtt_mgr_t *ctx,
                        (long)snap->rssi,
                        v.gw_str,
                        (unsigned long)snap->uptime_s,
+                       (unsigned long)v.rem_rbt,
                        (unsigned long)v.used_ram,
                        (unsigned long)snap->free_heap,
                        op_mode_name(p->op_mode),
@@ -379,6 +431,7 @@ size_t mqtt_format_telemetry_jsonl(char *buf, size_t cap, const mqtt_mgr_t *ctx,
                        (unsigned long)flt_rem,
                        (unsigned long)p->fault_count,
                        (unsigned long)p->last_sched_day_id,
+                       (unsigned)v.sched_mask,
                        (unsigned)(p->recovery_pending),
                        espnow_rx_state_name(snap->espnow),
                        v.en_ack,
@@ -524,13 +577,14 @@ typedef struct {
 static uint8_t outbox_push_raw(outbox_ring_t ring, char *dst_base, size_t slot_stride,
                                uint16_t cap_bytes, const char *jsonl, uint16_t len) {
     if (!jsonl || len == 0U || len >= cap_bytes) return 0xFFU;
+    uint8_t mask = static_cast<uint8_t>(ring.cap - 1U);
     if (*ring.count >= ring.cap) {
-        *ring.tail = static_cast<uint8_t>((*ring.tail + 1U) % ring.cap);
+        *ring.tail = static_cast<uint8_t>((*ring.tail + 1U) & mask);
         (*ring.count)--;
         (*ring.dropped)++;
     }
     uint8_t idx = *ring.head;
-    *ring.head = static_cast<uint8_t>((idx + 1U) % ring.cap);
+    *ring.head = static_cast<uint8_t>((idx + 1U) & mask);
     (*ring.count)++;
     char *slot_ptr = dst_base + static_cast<size_t>(idx) * slot_stride;
     memcpy(slot_ptr, jsonl, len);
@@ -540,7 +594,7 @@ static uint8_t outbox_push_raw(outbox_ring_t ring, char *dst_base, size_t slot_s
 
 static void outbox_pop_raw(uint8_t *tail, uint8_t *count, uint8_t cap) {
     if (*count == 0U) return;
-    *tail = static_cast<uint8_t>((*tail + 1U) % cap);
+    *tail = static_cast<uint8_t>((*tail + 1U) & (cap - 1U));
     (*count)--;
 }
 
@@ -679,14 +733,12 @@ static void on_mqtt_disconnect(espMqttClientTypes::DisconnectReason reason) {
 
 static void handle_watlvl_msg(const uint8_t *payload, size_t len) {
     if (!g_pump_ctx) return;
-    uint8_t lvl = 0U;
-    uint32_t seq = 0UL;
-    uint32_t msg_ep = 0UL;
-    if (!mqtt_parse_watlvl_payload(payload, len, &lvl, &seq, &msg_ep)) return;
+    watlvl_rx_t rx{};
+    if (!mqtt_parse_watlvl_frame(payload, len, &rx)) return;
 
     uint32_t local_ep = 0UL;
     (void)wifi_mgr_get_epoch(&local_ep);
-    (void)pump_ctrl_on_mqtt(g_pump_ctx, millis(), local_ep, lvl, seq, msg_ep);
+    (void)pump_ctrl_on_mqtt_frame(g_pump_ctx, millis(), local_ep, &rx);
 }
 
 static void handle_mon_mac_msg(mqtt_mgr_t *ctx, const uint8_t *payload, size_t len) {
