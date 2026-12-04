@@ -60,6 +60,8 @@ typedef struct {
     volatile uint32_t last_ack_ms;
     volatile uint32_t tx_ok;
     volatile uint32_t tx_fail;
+    volatile uint8_t  tx_fail_streak;
+    uint32_t          last_tx_ms;
     volatile bool     hello_pending;
     volatile uint8_t  hello_mac[6];
     volatile uint32_t hello_rx_ok;

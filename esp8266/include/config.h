@@ -171,7 +171,7 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 #define MQTT_WATLVL_OUTBOX_SLOTS 2U         // Isolated static slots for /watlvl JSONL frames
 #define MQTT_WATLVL_PAYLOAD_MAX  96U        // Max /watlvl JSONL line length (incl. seq + newline)
 #define MQTT_ESP_OUTBOX_SLOTS    2U         // Isolated static slots for ESP-07 JSONL telemetry
-#define MQTT_ESP_PAYLOAD_MAX     224U       // Max ESP-07 JSONL telemetry line (incl. gw_ms + en_rtt)
+#define MQTT_ESP_PAYLOAD_MAX     320U       // Max ESP-07 JSONL telemetry (incl. ch, frag, rst, en/leo stats)
 #define ESP_DRAM_TOTAL_BYTES     81920UL    // ESP8266 80 KB DRAM total
 
 #define PROBE_LEVEL_COUNT        5U         // P1..P5 tank probes
@@ -202,6 +202,8 @@ static_assert(sizeof(OTA_PASSWORD) > OTA_MIN_PASSWORD_LEN,
 #define ESPNOW_LINK_STALE_MS     12000UL    // Mark ESP-NOW link down if no peer ACK for 12 s
 #define ESPNOW_PING_INTERVAL_MS  8000UL     // Async ESP-NOW RTT ping cadence
 #define ESPNOW_PING_TIMEOUT_MS   2000UL     // Async ESP-NOW pong timeout
+#define ESPNOW_TX_PACE_MS        60UL       // Minimum gap between ESP-NOW TX frames (prevents SDK collision)
+#define ESPNOW_FAIL_STREAK_MAX   3U         // Consecutive TX failures before clearing link_alive
 #ifndef ESPNOW_PEER_MAC
 #define ESPNOW_PEER_MAC          { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
 #endif

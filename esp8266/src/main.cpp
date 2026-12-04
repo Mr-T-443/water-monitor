@@ -224,7 +224,7 @@ void loop(void) {
                   on_leo_rx_frame, nullptr);
 
     mqtt_mgr_poll(&g_mqtt_mgr, now_ms, g_uptime_ms, wifi_ok, ota_busy,
-                  &g_wifi, &g_espnow, g_adc.filtered);
+                  &g_wifi, &g_espnow, g_adc.filtered, &g_uart);
     handle_mqtt_commands(now_ms);
 
     bool rx_pulse = leo_uart_consume_rx_pulse(&g_uart);

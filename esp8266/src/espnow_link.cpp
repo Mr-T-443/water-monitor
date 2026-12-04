@@ -217,17 +217,22 @@ static void on_espnow_sent(uint8_t *mac, uint8_t status) {
     if (!g_espnow_ctx) return;
     if (status == 0U) {
         g_espnow_ctx->tx_ok++;
+        g_espnow_ctx->tx_fail_streak = 0U;
         g_espnow_ctx->link_alive = true;
         g_espnow_ctx->last_ack_ms = millis();
     } else {
         g_espnow_ctx->tx_fail++;
-        g_espnow_ctx->link_alive = false;
+        if (g_espnow_ctx->tx_fail_streak < 255U) g_espnow_ctx->tx_fail_streak++;
+        if (g_espnow_ctx->tx_fail_streak >= ESPNOW_FAIL_STREAK_MAX) {
+            g_espnow_ctx->link_alive = false;
+        }
     }
 }
 
 static void handle_diag_rx(espnow_tx_t *ctx, const espnow_diag_pkt_t *diag) {
     if (diag->node_role != ESPNOW_ROLE_PUMP_ID) return;
     ctx->link_alive = true;
+    ctx->tx_fail_streak = 0U;
     ctx->last_ack_ms = millis();
     if (diag->kind == ESPNOW_DIAG_PING) {
         if (!ctx->pong_pending) {
@@ -269,6 +274,16 @@ static void on_espnow_recv(uint8_t *mac, uint8_t *data, uint8_t len) {
     handle_hello_rx(g_espnow_ctx, mac, data, static_cast<size_t>(len));
 }
 
+static bool tx_register_peer(espnow_tx_t *ctx) {
+    if (!ctx->ready || !ctx->configured) return false;
+    if (esp_now_is_peer_exist(ctx->peer_mac) > 0) {
+        (void)esp_now_del_peer(ctx->peer_mac);
+    }
+    // channel=0 instructs NonOS SDK to always follow the active Wi-Fi radio channel
+    ctx->peer_added = (esp_now_add_peer(ctx->peer_mac, ESP_NOW_ROLE_COMBO, 0U, nullptr, 0U) == 0);
+    return ctx->peer_added;
+}
+
 bool espnow_tx_set_peer_mac(espnow_tx_t *ctx, const uint8_t mac[6]) {
 #if ESPNOW_ENABLED
     if (!ctx || !espnow_mac_is_valid_unicast(mac)) return false;
@@ -282,14 +297,12 @@ bool espnow_tx_set_peer_mac(espnow_tx_t *ctx, const uint8_t mac[6]) {
     memcpy(ctx->peer_mac, mac, 6U);
     ctx->configured = true;
     ctx->link_alive = false;
+    ctx->tx_fail_streak = 0U;
     ctx->rtt_valid = false;
     ctx->ping_inflight = false;
     ctx->ping_miss_streak = 0U;
     ctx->pong_pending = false;
-    if (ctx->ready) {
-        ctx->peer_added = (esp_now_add_peer(ctx->peer_mac, ESP_NOW_ROLE_COMBO,
-                                            ctx->active_channel, nullptr, 0U) == 0);
-    }
+    (void)tx_register_peer(ctx);
     return true;
 #else
     (void)ctx;
@@ -346,7 +359,7 @@ void espnow_tx_sync_channel(espnow_tx_t *ctx, bool wifi_connected, bool wifi_sca
     }
     if (target_ch != ctx->active_channel) {
         ctx->active_channel = target_ch;
-        if (ctx->peer_added) (void)esp_now_set_peer_channel(ctx->peer_mac, target_ch);
+        if (ctx->configured) (void)tx_register_peer(ctx);
     }
 #else
     (void)ctx;
@@ -355,12 +368,18 @@ void espnow_tx_sync_channel(espnow_tx_t *ctx, bool wifi_connected, bool wifi_sca
 #endif
 }
 
-static bool send_diag_pkt(espnow_tx_t *ctx, uint8_t kind, uint32_t token) {
+static bool tx_pace_ready(const espnow_tx_t *ctx, uint32_t now_ms) {
+    return elapsed_ms_safe(now_ms, ctx->last_tx_ms) >= ESPNOW_TX_PACE_MS;
+}
+
+static bool send_diag_pkt(espnow_tx_t *ctx, uint8_t kind, uint32_t token, uint32_t now_ms) {
     uint16_t my_rtt = ctx->rtt_valid ? ctx->rtt_0p1ms : static_cast<uint16_t>(ESPNOW_RTT_INVALID);
     espnow_diag_pkt_t pkt;
     espnow_pack_diag(&pkt, kind, ESPNOW_ROLE_MON_ID, token, my_rtt);
-    return esp_now_send(ctx->peer_mac, reinterpret_cast<uint8_t *>(&pkt),
-                        static_cast<int>(sizeof(pkt))) == 0;
+    bool ok = esp_now_send(ctx->peer_mac, reinterpret_cast<uint8_t *>(&pkt),
+                           static_cast<int>(sizeof(pkt))) == 0;
+    if (ok) ctx->last_tx_ms = now_ms;
+    return ok;
 }
 
 static void step_diag_ping(espnow_tx_t *ctx, uint32_t now_ms) {
@@ -370,13 +389,14 @@ static void step_diag_ping(espnow_tx_t *ctx, uint32_t now_ms) {
         }
         return;
     }
+    if (!tx_pace_ready(ctx, now_ms)) return;
     if (elapsed_ms_safe(now_ms, ctx->last_ping_ms) >= ESPNOW_PING_INTERVAL_MS) {
         ctx->last_ping_ms = now_ms;
         if (++ctx->ping_seq == 0UL) ctx->ping_seq = 1UL;
         ctx->ping_tx_ms = now_ms;
         ctx->ping_tx_us = micros();
         ctx->ping_inflight = true;
-        if (!send_diag_pkt(ctx, ESPNOW_DIAG_PING, ctx->ping_seq)) {
+        if (!send_diag_pkt(ctx, ESPNOW_DIAG_PING, ctx->ping_seq, now_ms)) {
             espnow_tx_record_ping_miss(ctx);
         }
     }
@@ -386,10 +406,11 @@ void espnow_tx_poll(espnow_tx_t *ctx, uint32_t now_ms, bool ota_busy, bool wifi_
 #if ESPNOW_ENABLED
     if (!ctx || !ctx->configured || !ctx->ready || !ctx->peer_added) return;
     if (ota_busy || wifi_scanning) return;
-    if (ctx->pong_pending) {
+    if (ctx->pong_pending && tx_pace_ready(ctx, now_ms)) {
         uint32_t tok = ctx->pong_token;
         ctx->pong_pending = false;
-        (void)send_diag_pkt(ctx, ESPNOW_DIAG_PONG, tok);
+        (void)send_diag_pkt(ctx, ESPNOW_DIAG_PONG, tok, now_ms);
+        return;
     }
     step_diag_ping(ctx, now_ms);
 #else
@@ -404,8 +425,10 @@ bool espnow_tx_send_watlvl(espnow_tx_t *ctx, uint32_t seq, uint32_t epoch_s,
     if (!ctx || !ctx->configured || !ctx->ready || !ctx->peer_added) return false;
     watlvl_espnow_pkt_t pkt;
     espnow_pack_watlvl(&pkt, seq, epoch_s, level, mqtt_ok, has_wlvl, has_ulvl, ulvl);
-    return esp_now_send(ctx->peer_mac, reinterpret_cast<uint8_t *>(&pkt),
-                        (int)sizeof(pkt)) == 0;
+    bool ok = esp_now_send(ctx->peer_mac, reinterpret_cast<uint8_t *>(&pkt),
+                           (int)sizeof(pkt)) == 0;
+    if (ok) ctx->last_tx_ms = millis();
+    return ok;
 #else
     (void)ctx; (void)seq; (void)epoch_s; (void)level; (void)mqtt_ok;
     (void)has_wlvl; (void)has_ulvl; (void)ulvl;

@@ -733,13 +733,19 @@ static void test_phase1_and_phase3_audit_regressions(void) {
 
     const uint8_t ip[4] = {192U, 168U, 1U, 14U};
     char tel_buf[MQTT_ESP_PAYLOAD_MAX];
+    esp_tel_ext_t ext = { 6U, 4U, 4U, 120UL, 2UL };
+    tx.tx_ok = 88UL; tx.tx_fail = 3UL;
     size_t tn = mqtt_format_esp_telemetry_jsonl(tel_buf, sizeof(tel_buf), 1796200000UL,
-                                                ip, -62, 1507UL, 42800UL, 1U, &wm, &tx, 405U);
+                                                ip, -62, 1507UL, 42800UL, 1U, &wm, &tx, 405U, &ext);
     assert(tn > 0U && tn < MQTT_ESP_PAYLOAD_MAX && tel_buf[tn - 1U] == '\n');
     assert(strstr(tel_buf, "\"gw_ms\":1.8") != nullptr);
     assert(strstr(tel_buf, "\"en_rtt\":2.6") != nullptr);
     assert(strstr(tel_buf, "\"rbt\":603293") != nullptr);
     assert(strstr(tel_buf, "\"adc\":405") != nullptr);
+    assert(strstr(tel_buf, "\"ch\":6") != nullptr && strstr(tel_buf, "\"frag\":4") != nullptr);
+    assert(strstr(tel_buf, "\"rst\":4") != nullptr && strstr(tel_buf, "\"en_ok\":88") != nullptr);
+    assert(strstr(tel_buf, "\"en_fail\":3") != nullptr && strstr(tel_buf, "\"leo_ok\":120") != nullptr);
+    assert(strstr(tel_buf, "\"leo_bad\":2") != nullptr);
 
     wm.gw_ping_ok = false;
     tx.rtt_valid = false;
