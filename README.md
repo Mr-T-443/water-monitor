@@ -278,11 +278,12 @@ Every subsystem initializes, runs, detects faults, and recovers independently wi
 | NodeMCU Pin | ESP8266 GPIO | Direction | Connected To | Notes / Boot Safety |
 | :--- | :--- | :--- | :--- | :--- |
 | **`A0`** | `ADC0` | Analog Input | 3-Way Mode Switch (`LOW` <= 300 = Auto, `HIGH` >= 720 = Manual) | 20 Hz median-5 + rolling avg + hysteresis |
-| **`D1`** | `GPIO5` | Digital Output | **DC SSR Control Input (`3.3–24 V`)** | Active `HIGH` = ON, `LOW` = OFF; glitch-free boot `LOW` + external `10 kΩ` pull-down |
-| **`D2`** | `GPIO4` | Open-Drain I2C | **INA3221 `SDA`** (`3.3 V`, `0x40..0x43`) | `4.7 kΩ` pull-up to `3.3 V`; glitch-free at boot |
-| **`D5`** | `GPIO14` | Open-Drain I2C | **INA3221 `SCL`** (`3.3 V`) | `4.7 kΩ` pull-up to `3.3 V`; safe at boot |
-| **`D6`** | `GPIO12` | Digital Input | **START Pushbutton** (momentary to GND) | Internal `INPUT_PULLUP`, active-`LOW`, 3 s hold |
-| **`D7`** | `GPIO13` | Digital Input | **STOP Pushbutton** (momentary to GND) | Internal `INPUT_PULLUP`, active-`LOW`, 3 s hold (START+STOP 3 s = fault ACK) |
+| **`D1`** | `GPIO5` | Digital Output | **100 A DC-AC SSR Control (`PUMP_SSR_PIN`)** | Active `HIGH` = ON, `LOW` = OFF; glitch-free boot `LOW` + external `10 kΩ` pull-down |
+| **`D2`** | `GPIO4` | Digital Output | **30 A Mechanical Relay (`PUMP_RELAY_PIN`)** | Active `LOW` = ON, `HIGH` = OFF; glitch-free High-Z + `10 kΩ` pull-up; `2 s` ON / `3 s` OFF SSR sequencing |
+| **`D5`** | `GPIO14` | Open-Drain I2C | **INA3221 `SDA`** (`3.3 V`, `0x40..0x43`) | `4.7 kΩ` pull-up to `3.3 V`; non-strapping |
+| **`D6`** | `GPIO12` | Open-Drain I2C | **INA3221 `SCL`** (`3.3 V`) | `4.7 kΩ` pull-up to `3.3 V`; non-strapping |
+| **`D7`** | `GPIO13` | Digital Input | **START Pushbutton** (momentary to GND) | Internal `INPUT_PULLUP`, active-`LOW`, 3 s hold |
+| **`D3`** | `GPIO0` | Digital Input | **STOP Pushbutton** (momentary to GND) | Mandatory `10 kΩ` boot pull-up, active-`LOW`, 3 s hold (START+STOP 3 s = fault ACK) |
 | **`D8`** | `GPIO15` | Digital Output | **NMOS Buzzer Gate** | Active `HIGH` = ON; onboard `10 kΩ` pull-down satisfies boot `LOW` strap & keeps buzzer silent at boot |
 | **`D4`** | `GPIO2` | Hardware `UART1 TX` | **8-LED WS2812B Strip `DIN`** (via `330 Ω`) | Hardware FIFO (`NeoPixelBus`), zero IRQ lock; high-Z CMOS input preserves boot `HIGH` strap |
 | **`D0`** | `GPIO16` | Digital Output | NodeMCU Aux Status LED (active-`LOW`) | OTA fast blink / Wi-Fi slow blink / level RX pulse |
@@ -589,7 +590,7 @@ DS18B20_ROM_WATER=0x28,0x00,0x00,0x00,0x00,0x00,0x00,0x8C
 # ESPNOW_PUMP_CTRL_MAC=
 ```
 
-* Pump output polarity (`PUMP_SSR_PIN`, active-HIGH DC SSR on `GPIO5`) and ESP-NOW channel (`ESPNOW_WIFI_CHANNEL`) are centralized in `node_pump_controller/include/config.h` and `esp8266/include/config.h`.
+* Pump dual-relay polarity & sequencing (`PUMP_SSR_PIN` active-HIGH `GPIO5`, `PUMP_RELAY_PIN` active-LOW `GPIO4`, `2 s` ON / `3 s` OFF) and ESP-NOW channel (`ESPNOW_WIFI_CHANNEL`) are centralized in `node_pump_controller/include/config.h` and `esp8266/include/config.h`.
 
 ### Step 2: Scan & Assign the Default Water `DS18B20` ROM (`DS18B20_ROM_WATER`)
 1. Connect your DS18B20 probe(s) and either run `make upload-ds18b20-scanner` + `make monleo` (using Leonardo directly) or flash `extras/ds18b20_rom_scanner/ds18b20_rom_scanner.ino` onto an ESP8266 (`115200 baud`).
@@ -622,7 +623,7 @@ make release
 # Build individual targets
 make build-leonardo          # -> build/leonardo/sht40_node.hex (24,698 B Flash, 1,796 B SRAM, 42 B EEPROM)
 make build-esp8266           # -> build/esp8266/firmware.bin (354,384 B bin; 350,235 B ELF Flash, 35,076 B RAM)
-make build-pump              # -> build/node_pump_controller/firmware.bin (364,480 B bin; 360,335 B ELF Flash, 36,944 B RAM)
+make build-pump              # -> build/node_pump_controller/firmware.bin (364,992 B bin; 360,835 B ELF Flash, 36,988 B RAM)
 make build-nodemcuv2         # -> build/esp8266/firmware_nodemcuv2.bin
 make build-pump-nodemcuv2    # -> build/node_pump_controller/firmware_nodemcuv2.bin
 
