@@ -23,7 +23,8 @@ typedef struct {
 
 typedef struct {
     uint32_t  last_frame_ms;
-    uint32_t  flash_until_ms;
+    uint32_t  flash_start_ms;
+    uint32_t  flash_dur_ms;
     bool      flash_active;
     led_rgb_t flash_color;
     uint16_t  disp_pct_x10;       // Smoothly slewed 0..1000 (0.0%..100.0%)

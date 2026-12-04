@@ -379,8 +379,16 @@ static void test_manual_mode_and_safety_protections(void) {
 }
 
 static void test_mqtt_jsonl_and_cmd_security(void) {
-    // Mode change commands MUST be rejected
+    // Mode change commands & truncated JSON MUST be rejected
     assert(mqtt_parse_cmd_payload(reinterpret_cast<const uint8_t *>("{\"cmd\":\"pump_auto\"}"), 19U) == PUMP_CMD_NONE);
+    assert(mqtt_parse_cmd_payload(reinterpret_cast<const uint8_t *>("{\"cmd\":\"pump_on\","), 17U) == PUMP_CMD_NONE);
+    assert(mqtt_parse_cmd_payload(reinterpret_cast<const uint8_t *>("{\"cmd\":\"re" "boot\","), 16U) == PUMP_CMD_NONE);
+    watlvl_rx_t trunc_rx{};
+    assert(!mqtt_parse_watlvl_frame(reinterpret_cast<const uint8_t *>("{\"wlvl\":0,"), 10U, &trunc_rx));
+    uint8_t mac_tmp[6] = {0};
+    assert(!mqtt_parse_mac_payload(reinterpret_cast<const uint8_t *>("{\"mac\":\"a4:cf:12:34:56:78\","), 27U, mac_tmp));
+    assert(wifi_us_to_0p1ms(UINT32_MAX) == 60000U && wifi_us_to_0p1ms(UINT32_MAX - 10U) == 60000U);
+    assert(espnow_us_to_0p1ms(UINT32_MAX) == 60000U && espnow_us_to_0p1ms(UINT32_MAX - 10U) == 60000U);
     assert(mqtt_parse_cmd_payload(reinterpret_cast<const uint8_t *>("{\"cmd\":\"manual\"}"), 16U) == PUMP_CMD_NONE);
     assert(mqtt_parse_cmd_payload(reinterpret_cast<const uint8_t *>("{\"cmd\":\"pump_on\"}"), 17U) == PUMP_CMD_START);
     assert(mqtt_parse_cmd_payload(reinterpret_cast<const uint8_t *>("{\"cmd\":\"start\"}"), 15U) == PUMP_CMD_START);
@@ -949,6 +957,59 @@ static void test_dual_relay_sequencer(void) {
     assert(pc.relay_seq == RELAY_SEQ_ON);
     pump_ctrl_force_off(&pc, &nv, t_flt + 8000UL, ep + 1838UL);
     assert(!pc.pump_on && pc.relay_seq == RELAY_SEQ_OFF && !pc.ssr_on && !pc.mech_relay_on);
+
+    // 7. Phase 2 deep audit regressions:
+    // 7a. Fault ACK resets on_streak so Auto-Low requires 2 fresh 0s instead of instant surprise start
+    nv_store_test_reset();
+    nv_store_init(&nv);
+    pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
+    uint32_t tf = 2000UL, ef = ep, sqf = 1UL;
+    feed_mqtt_rep(&pc, &nv, &tf, &ef, &sqf, 0U, PUMP_WLVL_ON_CONSEC);
+    assert(pc.pump_on);
+    assert(pump_ctrl_on_mqtt(&pc, tf + PUMP_FILL_CHECK_MS - 1000UL, ef + 299UL, 0U, sqf++, ef + 299UL));
+    pump_ctrl_poll(&pc, &nv, tf + PUMP_FILL_CHECK_MS, true, true, ef + 300UL);
+    assert(pc.fault == PUMP_FAULT_NO_FILL_5M && pc.wlvl_trk.on_streak >= 2U);
+    assert(pump_ctrl_ack_fault(&pc, &nv, tf + PUMP_FILL_CHECK_MS + 100UL));
+    assert(pc.wlvl_trk.on_streak == 0U);
+    pump_ctrl_poll(&pc, &nv, tf + PUMP_FILL_CHECK_MS + 200UL, true, true, ef + 301UL);
+    assert(!pc.pump_on); // Must NOT instantly fire before 2 fresh readings
+
+    // 7b. Unsynced fault backfills fault_until_epoch when NTP syncs (survives power cycle)
+    nv_store_test_reset();
+    nv_store_init(&nv);
+    pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
+    assert(pump_ctrl_on_mqtt(&pc, 2000UL, 0UL, 0U, 1UL, 0UL));
+    assert(pump_ctrl_on_mqtt(&pc, 6000UL, 0UL, 0U, 2UL, 0UL));
+    pump_ctrl_poll(&pc, &nv, 6000UL, true, false, 0UL);
+    assert(pump_ctrl_on_mqtt(&pc, 6000UL + PUMP_FILL_CHECK_MS - 1000UL, 0UL, 0U, 3UL, 0UL));
+    pump_ctrl_poll(&pc, &nv, 6000UL + PUMP_FILL_CHECK_MS, true, false, 0UL);
+    assert(pc.fault == PUMP_FAULT_NO_FILL_5M && pc.fault_until_epoch == 0UL);
+    pump_ctrl_poll(&pc, &nv, 6000UL + PUMP_FILL_CHECK_MS + 60000UL, true, true, ep + 60UL);
+    assert(pc.fault_until_epoch == (ep + 60UL + (PUMP_FAULT_LOCKOUT_MS / 1000UL) - 60UL));
+    assert(nv.live.fault_until_epoch == pc.fault_until_epoch);
+
+    // 7c. Freshly rebooted ESP-07 sending seq=1 after last_seq=5 with newer epoch accepted
+    nv_store_test_reset();
+    nv_store_init(&nv);
+    pump_ctrl_init(&pc, &nv, OP_MODE_AUTO, 1000UL);
+    assert(pump_ctrl_on_mqtt(&pc, 2000UL, ep, 3U, 5UL, ep));
+    assert(!pump_ctrl_on_mqtt(&pc, 3000UL, ep + 1UL, 3U, 1UL, ep));      // Same epoch -> dup dropped
+    assert(pump_ctrl_on_mqtt(&pc, 8000UL, ep + 6UL, 2U, 1UL, ep + 6UL)); // Newer epoch -> accepted!
+    assert(pc.level == 2U && pc.last_seq == 1UL);
+
+    // 7d. nv_store rejects day_id == 0; eval_daily_schedule rejects invalid epoch < MIN_VALID_EPOCH
+    assert(!nv_store_mark_sched_start(&nv, 0UL, 0x01U));
+    assert(!nv_store_mark_sched_done(&nv, 0UL, 0x01U));
+    pump_ctrl_poll(&pc, &nv, 9000UL, true, true, 50000UL);
+    assert(!pc.pump_on);
+
+    // 7e. INA3221 negative 2's complement shunt extraction & status_led rollover safety
+    assert(ina3221_raw_shunt_to_0p01mv(static_cast<int16_t>(0xFFF8U)) == (INA3221_INVERT_SHUNT ? 4 : -4));
+    assert(ina3221_raw_shunt_to_0p01mv(static_cast<int16_t>(0x8000U)) == (INA3221_INVERT_SHUNT ? 16380 : -16384));
+    status_led_t sled{};
+    assert(status_led_eval(&sled, 0xFFFFFFF0UL, true, false, true));
+    assert(status_led_eval(&sled, 0x00000010UL, true, false, false));
+    assert(!status_led_eval(&sled, 0x00000030UL, true, false, false));
 }
 
 static void test_adversarial_fuzz(void) {

@@ -8,6 +8,7 @@
 static ota_mgr_t *g_ota_ctx = nullptr;
 
 void ota_mgr_init(ota_mgr_t *ctx) {
+    if (!ctx) return;
     memset(ctx, 0, sizeof(*ctx));
     g_ota_ctx = ctx;
 }
@@ -43,7 +44,7 @@ static void ota_on_end(void) {
 
 static void ota_on_progress(unsigned int done, unsigned int total) {
     if (!g_ota_ctx || total == 0U) return;
-    g_ota_ctx->progress_pct = static_cast<uint8_t>((done * 100U) / total);
+    g_ota_ctx->progress_pct = static_cast<uint8_t>((done * 100UL) / total);
     ESP.wdtFeed();
     if (g_ota_ctx->on_progress_ui) {
         g_ota_ctx->on_progress_ui(g_ota_ctx->hook_arg);

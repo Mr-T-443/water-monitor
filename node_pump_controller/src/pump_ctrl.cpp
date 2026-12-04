@@ -99,7 +99,8 @@ uint8_t pump_ctrl_get_fill_logs(const pump_ctrl_t *ctx,
     uint8_t skip = (total > max_out) ? static_cast<uint8_t>(total - max_out) : 0U;
     uint8_t emit = static_cast<uint8_t>(total - skip);
     for (uint8_t i = 0U; i < emit; i++) {
-        uint8_t idx = static_cast<uint8_t>((oldest + skip + i) & (PUMP_FILL_LOG_CAP - 1U));
+        uint8_t idx = static_cast<uint8_t>(
+            (static_cast<unsigned>(oldest) + skip + i) & (PUMP_FILL_LOG_CAP - 1U));
         out_chronological[i] = ctx->fill_hist.entries[idx];
     }
     return emit;
@@ -194,10 +195,17 @@ static bool is_msg_stale(uint32_t local_epoch_s, uint32_t msg_epoch_s) {
     return local_epoch_s > (msg_epoch_s + WATLVL_STALE_AGE_S);
 }
 
-static bool is_seq_dup(const pump_ctrl_t *ctx, uint32_t now_ms, uint32_t seq) {
+static bool is_rebooted_sender(const pump_ctrl_t *ctx, uint32_t seq, uint32_t msg_ep) {
+    if (seq == 0UL || seq >= ctx->last_seq) return false;
+    if (msg_ep < MIN_VALID_EPOCH || ctx->last_msg_epoch_s < MIN_VALID_EPOCH) return false;
+    return msg_ep > (ctx->last_msg_epoch_s + 2UL);
+}
+
+static bool is_seq_dup(const pump_ctrl_t *ctx, uint32_t now_ms, uint32_t seq, uint32_t msg_ep) {
     if (ctx->last_seq == 0UL || seq == 0UL) return false;
     if (elapsed_ms_safe(now_ms, ctx->last_rx_ms) >= WATLVL_SEQ_RESET_MS) return false;
     if (seq == ctx->last_seq) return true;
+    if (is_rebooted_sender(ctx, seq, msg_ep)) return false;
     return (seq < ctx->last_seq) && ((ctx->last_seq - seq) < 8UL);
 }
 
@@ -212,7 +220,7 @@ static bool reject_stale_or_dup(pump_ctrl_t *ctx, uint32_t now_ms,
         ctx->active_src != LVL_SRC_MQTT) {
         return false;
     }
-    if (is_seq_dup(ctx, now_ms, seq)) {
+    if (is_seq_dup(ctx, now_ms, seq, msg_ep)) {
         ctx->dup_drops++;
         return true;
     }
@@ -294,6 +302,7 @@ static bool commit_watlvl_frame(pump_ctrl_t *ctx, lvl_source_t src, uint32_t now
     ctx->last_rx_ms = now_ms;
     if (active_lvl > PUMP_AUTO_START_LVL) ctx->auto_low_inhibit = false;
     if (rx->seq > 0UL) ctx->last_seq = rx->seq;
+    if (rx->epoch_s >= MIN_VALID_EPOCH) ctx->last_msg_epoch_s = rx->epoch_s;
     ctx->rx_pulse_pending = true;
     return true;
 }
@@ -524,7 +533,9 @@ static void latch_fault(pump_ctrl_t *ctx, nv_store_t *nv, pump_fault_t fault,
     stop_pump_internal(ctx, now_ms, evt);
     ctx->fault = fault;
     ctx->fault_since_ms = now_ms;
-    ctx->fault_until_epoch = epoch_valid ? (epoch_s + (PUMP_FAULT_LOCKOUT_MS / 1000UL)) : 0UL;
+    uint32_t lockout_s = PUMP_FAULT_LOCKOUT_MS / 1000U;
+    bool ep_ok = epoch_valid && (epoch_s >= MIN_VALID_EPOCH) && (epoch_s <= UINT32_MAX - lockout_s);
+    ctx->fault_until_epoch = ep_ok ? (epoch_s + lockout_s) : 0UL;
     ctx->fault_count++;
     ctx->recovery_pending = false;
     record_lockout_history(ctx, prior_reason, fault, run_s, epoch_valid, epoch_s);
@@ -549,6 +560,9 @@ static void latch_fault(pump_ctrl_t *ctx, nv_store_t *nv, pump_fault_t fault,
 static void clear_fault_state(pump_ctrl_t *ctx, nv_store_t *nv, pump_event_t evt) {
     ctx->fault = PUMP_FAULT_NONE;
     ctx->fault_until_epoch = 0UL;
+    // Require fresh consecutive low readings after fault clear before Auto-Low starts
+    ctx->wlvl_trk.on_streak = 0U;
+    ctx->ulvl_trk.on_streak = 0U;
     push_evt(ctx, evt);
     if (nv) {
         (void)nv_store_set_fault(nv, 0U, 0UL);
@@ -556,15 +570,30 @@ static void clear_fault_state(pump_ctrl_t *ctx, nv_store_t *nv, pump_event_t evt
     }
 }
 
+static void backfill_fault_epoch(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t el_ms,
+                                 bool epoch_valid, uint32_t epoch_s) {
+    if (ctx->fault_until_epoch != 0UL || !epoch_valid || epoch_s < MIN_VALID_EPOCH) return;
+    uint32_t rem_s = (el_ms < PUMP_FAULT_LOCKOUT_MS)
+        ? static_cast<uint32_t>((PUMP_FAULT_LOCKOUT_MS - el_ms) / 1000U) : 0U;
+    if (rem_s == 0U || epoch_s > UINT32_MAX - rem_s) return;
+    ctx->fault_until_epoch = epoch_s + rem_s;
+    if (nv && nv_store_set_fault(nv, static_cast<uint8_t>(ctx->fault), ctx->fault_until_epoch)) {
+        (void)nv_store_commit(nv);
+    }
+}
+
 static void eval_active_fault_lockout(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms,
                                       bool epoch_valid, uint32_t epoch_s) {
     if (ctx->pump_on) stop_pump_internal(ctx, now_ms, PUMP_EVT_NONE);
-    bool mono_expired  = elapsed_ms_safe(now_ms, ctx->fault_since_ms) >= PUMP_FAULT_LOCKOUT_MS;
+    uint32_t el_ms = elapsed_ms_safe(now_ms, ctx->fault_since_ms);
+    bool mono_expired  = (el_ms >= PUMP_FAULT_LOCKOUT_MS);
     bool epoch_expired = epoch_valid && ctx->fault_until_epoch >= MIN_VALID_EPOCH &&
                          epoch_s >= ctx->fault_until_epoch;
     if (mono_expired || epoch_expired) {
         clear_fault_state(ctx, nv, PUMP_EVT_FAULT_AUTO_CLEAR);
+        return;
     }
+    backfill_fault_epoch(ctx, nv, el_ms, epoch_valid, epoch_s);
 }
 
 static void update_fill_verification(pump_ctrl_t *ctx) {
@@ -635,25 +664,30 @@ static void eval_power_loss_recovery(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t 
                         epoch_valid, epoch_s);
 }
 
+#if SCHEDULE_ENABLED
+static void skip_sched_slot_full(pump_ctrl_t *ctx, nv_store_t *nv,
+                                 uint32_t day_id, uint8_t pending_mask) {
+    mark_sched_done_local(ctx, day_id, pending_mask);
+    if (nv) {
+        (void)nv_store_mark_sched_done(nv, day_id, pending_mask);
+        (void)nv_store_commit(nv);
+    }
+    push_evt(ctx, PUMP_EVT_SCHED_SKIP_FULL);
+}
+#endif
+
 static void eval_daily_schedule(pump_ctrl_t *ctx, nv_store_t *nv, uint32_t now_ms,
                                 bool epoch_valid, uint32_t epoch_s) {
 #if SCHEDULE_ENABLED
-    if (!epoch_valid || !ctx->lvl_valid) return;
+    if (!epoch_valid || epoch_s < MIN_VALID_EPOCH || !ctx->lvl_valid) return;
     uint32_t sec_of_day = 0UL;
     uint32_t day_id = pump_ctrl_local_day_id(epoch_s, &sec_of_day);
     uint8_t due_mask = pump_ctrl_sched_due_mask(sec_of_day);
-    uint8_t done_mask = sched_done_mask_for_day(ctx, day_id);
-    uint8_t pending_mask = static_cast<uint8_t>(due_mask & static_cast<uint8_t>(~done_mask));
+    uint8_t pending_mask = static_cast<uint8_t>(due_mask & static_cast<uint8_t>(~sched_done_mask_for_day(ctx, day_id)));
     if (pending_mask == 0U) return;
 
     if (ctx->level >= PUMP_AUTO_STOP_LVL) {
-        if (!is_auto_off_ready(ctx)) return; // Confirm full before skipping slot
-        mark_sched_done_local(ctx, day_id, pending_mask);
-        if (nv) {
-            (void)nv_store_mark_sched_done(nv, day_id, pending_mask);
-            (void)nv_store_commit(nv);
-        }
-        push_evt(ctx, PUMP_EVT_SCHED_SKIP_FULL);
+        if (is_auto_off_ready(ctx)) skip_sched_slot_full(ctx, nv, day_id, pending_mask);
         return;
     }
 
@@ -838,7 +872,8 @@ uint32_t pump_ctrl_fault_rem_s(const pump_ctrl_t *ctx, uint32_t now_ms,
         return (epoch_s < ctx->fault_until_epoch) ? (ctx->fault_until_epoch - epoch_s) : 0UL;
     }
     uint32_t el_ms = elapsed_ms_safe(now_ms, ctx->fault_since_ms);
-    return (el_ms < PUMP_FAULT_LOCKOUT_MS) ? ((PUMP_FAULT_LOCKOUT_MS - el_ms) / 1000UL) : 0UL;
+    return (el_ms < PUMP_FAULT_LOCKOUT_MS)
+        ? static_cast<uint32_t>((PUMP_FAULT_LOCKOUT_MS - el_ms) / 1000U) : 0U;
 }
 
 #ifndef UNIT_TEST_HOST

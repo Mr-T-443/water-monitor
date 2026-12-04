@@ -59,18 +59,18 @@ bool espnow_parse_mac_str(const char *s, uint8_t mac_out[6]) {
 uint16_t espnow_crc16(const uint8_t *data, size_t len) {
     uint16_t crc = 0xFFFFU;
     for (size_t i = 0U; i < len; i++) {
-        crc ^= static_cast<uint16_t>(data[i]) << 8;
+        crc = static_cast<uint16_t>(crc ^ (static_cast<uint16_t>(data[i]) << 8));
         for (uint8_t b = 0U; b < 8U; b++) {
-            crc = (crc & 0x8000U) ? static_cast<uint16_t>((crc << 1) ^ 0x1021U)
-                                  : static_cast<uint16_t>(crc << 1);
+            uint16_t shifted = static_cast<uint16_t>(crc << 1);
+            crc = (crc & 0x8000U) ? static_cast<uint16_t>(shifted ^ 0x1021U) : shifted;
         }
     }
     return crc;
 }
 
 uint16_t espnow_us_to_0p1ms(uint32_t rtt_us) {
-    uint32_t tenths = (rtt_us + 50UL) / 100UL;
-    return (tenths > 60000UL) ? 60000U : static_cast<uint16_t>(tenths);
+    if (rtt_us >= 6000000U) return 60000U;
+    return static_cast<uint16_t>((rtt_us + 50U) / 100U);
 }
 
 void espnow_pack_watlvl(watlvl_espnow_pkt_t *pkt, uint32_t seq,
@@ -81,7 +81,8 @@ void espnow_pack_watlvl(watlvl_espnow_pkt_t *pkt, uint32_t seq,
     if (!has_wlvl) flags = static_cast<uint8_t>(flags | ESPNOW_FLAG_WLVL_NULL);
     if (has_ulvl) {
         uint8_t u = (ulvl <= 5U) ? ulvl : 5U;
-        flags = static_cast<uint8_t>(flags | ESPNOW_FLAG_ULVL_OK | (u << ESPNOW_ULVL_SHIFT));
+        flags = static_cast<uint8_t>(flags | ESPNOW_FLAG_ULVL_OK |
+                                     static_cast<uint8_t>(u << ESPNOW_ULVL_SHIFT));
     }
     pkt->magic   = ESPNOW_PKT_MAGIC;
     pkt->seq     = seq;
@@ -220,6 +221,7 @@ static void handle_diag_rx(espnow_rx_t *ctx, const espnow_diag_pkt_t *diag) {
     if (diag->kind == ESPNOW_DIAG_PING) {
         if (!ctx->pong_pending) {
             ctx->pong_token = diag->token;
+            __asm__ __volatile__("" ::: "memory");
             ctx->pong_pending = true;
         }
         return;
@@ -285,7 +287,10 @@ static void sync_rx_peer_registration(espnow_rx_t *ctx) {
     // channel=0 instructs NonOS SDK to always follow the active Wi-Fi radio channel
     ctx->peer_added = (esp_now_add_peer(ctx->peer_mac, ESP_NOW_ROLE_COMBO,
                                         0U, nullptr, 0U) == 0);
-    if (ctx->peer_added) send_startup_hello(ctx, millis());
+    if (ctx->peer_added) {
+        // Arm hello beacon for next safe, non-scanning, paced espnow_rx_poll() tick
+        ctx->last_hello_ms = millis() - ESPNOW_HELLO_INTERVAL_MS;
+    }
 }
 
 static bool send_diag_pkt(espnow_rx_t *ctx, uint8_t kind, uint32_t token, uint32_t now_ms) {
@@ -330,6 +335,7 @@ void espnow_rx_init(espnow_rx_t *ctx, uint32_t now_ms, const uint8_t *persisted_
     memset(ctx, 0, sizeof(*ctx));
     ctx->boot_ms = now_ms;
     ctx->last_hello_ms = now_ms - ESPNOW_HELLO_INTERVAL_MS;
+    ctx->last_tx_ms = now_ms - ESPNOW_TX_PACE_MS;
     g_espnow_rx = ctx;
 
 #if ESPNOW_ENABLED
@@ -374,6 +380,10 @@ static uint8_t resolve_rx_channel(bool wifi_connected) {
 static void sync_rx_peer_channel(espnow_rx_t *ctx, uint8_t target_ch) {
 #if ESPNOW_ENABLED
     ctx->active_channel = target_ch;
+    ctx->hello_acked = false;
+    ctx->rtt_valid = false;
+    ctx->ping_inflight = false;
+    ctx->ping_miss_streak = 0U;
     if (ctx->configured) {
         sync_rx_peer_registration(ctx);
     } else if (ctx->bcast_peer_added) {
@@ -425,7 +435,9 @@ static void step_rx_diag_ping(espnow_rx_t *ctx, uint32_t now_ms) {
 static void poll_diag_ping(espnow_rx_t *ctx, uint32_t now_ms, bool ota_busy, bool wifi_scanning) {
     if (!ctx->configured || !ctx->peer_added || ota_busy || wifi_scanning) return;
     if (ctx->pong_pending && rx_tx_pace_ready(ctx, now_ms)) {
+        __asm__ __volatile__("" ::: "memory");
         uint32_t tok = ctx->pong_token;
+        __asm__ __volatile__("" ::: "memory");
         ctx->pong_pending = false;
         (void)send_diag_pkt(ctx, ESPNOW_DIAG_PONG, tok, now_ms);
         return;

@@ -90,15 +90,21 @@ static bool slot_mask_valid(uint8_t mask) {
     return mask != 0U && (mask & static_cast<uint8_t>(~SCHEDULE_ALL_MASK)) == 0U;
 }
 
+static bool sched_nv_sane(const pump_nv_state_t *st) {
+    const uint8_t inv_mask = static_cast<uint8_t>(~SCHEDULE_ALL_MASK);
+    if ((st->done_slot_mask & inv_mask) != 0U || (st->run_slot_mask & inv_mask) != 0U) {
+        return false;
+    }
+    if (st->done_slot_mask != 0U && st->last_done_day_id == 0UL) return false;
+    return (st->run_in_progress == 0U) || (st->run_slot_mask != 0U && st->run_day_id != 0UL);
+}
+
 static bool state_is_sane(const pump_nv_state_t *st) {
     if (st->run_in_progress > 1U || st->fault_code > 2U || st->has_peer_mac > 1U) {
         return false;
     }
-    if ((st->done_slot_mask & static_cast<uint8_t>(~SCHEDULE_ALL_MASK)) != 0U) return false;
-    if ((st->run_slot_mask & static_cast<uint8_t>(~SCHEDULE_ALL_MASK)) != 0U) return false;
-    if (st->run_in_progress != 0U && st->run_slot_mask == 0U) return false;
-    if (st->has_peer_mac && !espnow_mac_is_valid_unicast(st->monitor_mac)) return false;
-    return true;
+    if (!sched_nv_sane(st)) return false;
+    return !st->has_peer_mac || espnow_mac_is_valid_unicast(st->monitor_mac);
 }
 
 static bool rec_is_valid(uint8_t slot, pump_nv_rec_t *out) {
@@ -131,7 +137,7 @@ void nv_store_init(nv_store_t *ctx) {
 }
 
 bool nv_store_mark_sched_start(nv_store_t *ctx, uint32_t day_id, uint8_t slot_mask) {
-    if (!ctx || !slot_mask_valid(slot_mask)) return false;
+    if (!ctx || day_id == 0UL || !slot_mask_valid(slot_mask)) return false;
     ctx->live.run_in_progress = 1U;
     ctx->live.run_day_id = day_id;
     ctx->live.run_slot_mask = slot_mask;
@@ -140,7 +146,7 @@ bool nv_store_mark_sched_start(nv_store_t *ctx, uint32_t day_id, uint8_t slot_ma
 }
 
 bool nv_store_mark_sched_done(nv_store_t *ctx, uint32_t day_id, uint8_t slot_mask) {
-    if (!ctx || !slot_mask_valid(slot_mask)) return false;
+    if (!ctx || day_id == 0UL || !slot_mask_valid(slot_mask)) return false;
     if (day_id > ctx->live.last_done_day_id) {
         ctx->live.last_done_day_id = day_id;
         ctx->live.done_slot_mask = slot_mask;

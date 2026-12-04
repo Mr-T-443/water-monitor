@@ -47,8 +47,8 @@ static bool parse_ipv4_octet(const char **p, uint32_t *octet_out) {
     uint32_t val = 0U;
     uint8_t digits = 0U;
     while (**p >= '0' && **p <= '9') {
-        val = val * 10UL + static_cast<uint32_t>(**p - '0');
-        if (val > 255UL || ++digits > 3U) return false;
+        val = val * 10U + static_cast<uint32_t>(**p - '0');
+        if (val > 255U || ++digits > 3U) return false;
         (*p)++;
     }
     if (digits == 0U) return false;
@@ -127,16 +127,27 @@ static bool has_json_delim(const char *p) {
     return *p == ',' || *p == '}';
 }
 
+static bool json_object_closed(const char *buf, size_t len) {
+    const char *p = skip_json_ws(buf);
+    if (*p != '{') return false;
+    size_t end = len;
+    while (end > 0U && (buf[end - 1U] == ' ' || buf[end - 1U] == '\t' ||
+                        buf[end - 1U] == '\r' || buf[end - 1U] == '\n')) {
+        end--;
+    }
+    return end >= 2U && buf[end - 1U] == '}';
+}
+
 static bool parse_u32_field(const char *json, const char *key, uint32_t *out) {
     const char *p = find_top_level_key_val(json, key);
     if (!p || *p < '0' || *p > '9') return false;
 
-    uint32_t acc = 0UL;
+    uint32_t acc = 0U;
     uint8_t digits = 0U;
     while (*p >= '0' && *p <= '9') {
         uint8_t d = static_cast<uint8_t>(*p++ - '0');
-        if (++digits > 10U || acc > (UINT32_MAX - d) / 10UL) return false;
-        acc = acc * 10UL + d;
+        if (++digits > 10U || acc > (UINT32_MAX - d) / 10U) return false;
+        acc = acc * 10U + d;
     }
     if (!has_json_delim(p)) return false;
     *out = acc;
@@ -176,8 +187,8 @@ bool mqtt_parse_watlvl_frame(const uint8_t *data, size_t len, watlvl_rx_t *out) 
     memcpy(buf, data, len);
     buf[len] = '\0';
 
+    if (!json_object_closed(buf, len)) return false;
     const char *p = skip_json_ws(buf);
-    if (*p != '{') return false;
 
     watlvl_rx_t tmp{};
     if (!parse_watlvl_lvl_fields(p, &tmp)) return false;
@@ -219,6 +230,7 @@ bool mqtt_parse_mac_payload(const uint8_t *data, size_t len, uint8_t mac_out[6])
     char buf[129];
     memcpy(buf, data, len);
     buf[len] = '\0';
+    if (!json_object_closed(buf, len)) return false;
 
     const char *mac_val = find_top_level_key_val(buf, "\"mac\"");
     char raw_mac[20];
@@ -254,6 +266,7 @@ pump_cmd_t mqtt_parse_cmd_payload(const uint8_t *data, size_t len) {
     char buf[129];
     memcpy(buf, data, len);
     buf[len] = '\0';
+    if (!json_object_closed(buf, len)) return PUMP_CMD_NONE;
     return match_cmd_token(find_top_level_key_val(buf, "\"cmd\""));
 }
 
@@ -604,18 +617,18 @@ typedef struct {
     uint8_t   cap;
 } outbox_ring_t;
 
-static uint8_t outbox_push_raw(outbox_ring_t ring, char *dst_base, size_t slot_stride,
+static uint8_t outbox_push_raw(const outbox_ring_t *ring, char *dst_base, size_t slot_stride,
                                uint16_t cap_bytes, const char *jsonl, uint16_t len) {
     if (!jsonl || len == 0U || len >= cap_bytes) return 0xFFU;
-    uint8_t mask = static_cast<uint8_t>(ring.cap - 1U);
-    if (*ring.count >= ring.cap) {
-        *ring.tail = static_cast<uint8_t>((*ring.tail + 1U) & mask);
-        (*ring.count)--;
-        (*ring.dropped)++;
+    uint8_t mask = static_cast<uint8_t>(ring->cap - 1U);
+    if (*ring->count >= ring->cap) {
+        *ring->tail = static_cast<uint8_t>((*ring->tail + 1U) & mask);
+        (*ring->count)--;
+        (*ring->dropped)++;
     }
-    uint8_t idx = *ring.head;
-    *ring.head = static_cast<uint8_t>((idx + 1U) & mask);
-    (*ring.count)++;
+    uint8_t idx = *ring->head;
+    *ring->head = static_cast<uint8_t>((idx + 1U) & mask);
+    (*ring->count)++;
     char *slot_ptr = dst_base + static_cast<size_t>(idx) * slot_stride;
     memcpy(slot_ptr, jsonl, len);
     slot_ptr[len] = '\0';
@@ -633,7 +646,7 @@ bool mqtt_tel_outbox_push(mqtt_tel_outbox_t *box, const char *jsonl, uint16_t le
     outbox_ring_t ring = {
         &box->head, &box->tail, &box->count, &box->dropped, MQTT_TEL_OUTBOX_SLOTS
     };
-    uint8_t idx = outbox_push_raw(ring, box->slots[0].payload, sizeof(box->slots[0]),
+    uint8_t idx = outbox_push_raw(&ring, box->slots[0].payload, sizeof(box->slots[0]),
                                   MQTT_TEL_PAYLOAD_MAX, jsonl, len);
     if (idx == 0xFFU) return false;
     box->slots[idx].len = len;
@@ -654,7 +667,7 @@ bool mqtt_evt_outbox_push(mqtt_evt_outbox_t *box, const char *jsonl, uint16_t le
     outbox_ring_t ring = {
         &box->head, &box->tail, &box->count, &box->dropped, MQTT_EVT_OUTBOX_SLOTS
     };
-    uint8_t idx = outbox_push_raw(ring, box->slots[0].payload, sizeof(box->slots[0]),
+    uint8_t idx = outbox_push_raw(&ring, box->slots[0].payload, sizeof(box->slots[0]),
                                   MQTT_EVT_PAYLOAD_MAX, jsonl, len);
     if (idx == 0xFFU) return false;
     box->slots[idx].len = len;
@@ -737,6 +750,9 @@ static void mqtt_handle_failover(mqtt_mgr_t *ctx, uint32_t now_ms) {
         ctx->backoff_ms = mqtt_next_backoff_ms(ctx->backoff_ms);
     } else {
         ctx->state = MQTT_ST_IDLE;
+    }
+    if (!g_mqtt.disconnected()) {
+        g_mqtt.disconnect(true);
     }
 }
 
@@ -929,21 +945,32 @@ static bool try_publish_fill_history(mqtt_mgr_t *ctx, uint32_t now_ms, const pum
     return false;
 }
 
+static bool publish_outbox_slot(mqtt_mgr_t *ctx, uint32_t now_ms,
+                                const char *topic, bool retain,
+                                const char *payload, uint16_t len,
+                                uint8_t *retries, uint32_t *published,
+                                uint32_t *errors) {
+    uint16_t pid = g_mqtt.publish(topic, 0, retain,
+                                  reinterpret_cast<const uint8_t *>(payload), len);
+    if (pid > 0U) {
+        ctx->last_pub_fail_ms = 0UL;
+        (*published)++;
+        return true;
+    }
+    ctx->last_pub_fail_ms = now_ms;
+    if (++(*retries) >= MQTT_PUBLISH_MAX_RETRIES) {
+        (*errors)++;
+        return true;
+    }
+    return false;
+}
+
 static bool try_drain_evt(mqtt_mgr_t *ctx, uint32_t now_ms) {
     mqtt_evt_slot_t *slot = mqtt_evt_outbox_peek(&ctx->evt_outbox);
     if (!slot) return false;
-    uint16_t pid = g_mqtt.publish(MQTT_TOPIC_EVENTS, 0, false,
-                                  reinterpret_cast<const uint8_t *>(slot->payload), slot->len);
-    if (pid > 0U) {
+    if (publish_outbox_slot(ctx, now_ms, MQTT_TOPIC_EVENTS, false, slot->payload, slot->len,
+                            &slot->retries, &ctx->evt_outbox.published, &ctx->evt_outbox.errors)) {
         mqtt_evt_outbox_pop(&ctx->evt_outbox);
-        ctx->evt_outbox.published++;
-        ctx->last_pub_fail_ms = 0UL;
-    } else {
-        ctx->last_pub_fail_ms = now_ms;
-        if (++slot->retries >= MQTT_PUBLISH_MAX_RETRIES) {
-            mqtt_evt_outbox_pop(&ctx->evt_outbox);
-            ctx->evt_outbox.errors++;
-        }
     }
     return true;
 }
@@ -951,18 +978,9 @@ static bool try_drain_evt(mqtt_mgr_t *ctx, uint32_t now_ms) {
 static bool try_drain_tel(mqtt_mgr_t *ctx, uint32_t now_ms) {
     mqtt_tel_slot_t *slot = mqtt_tel_outbox_peek(&ctx->tel_outbox);
     if (!slot) return false;
-    uint16_t pid = g_mqtt.publish(MQTT_TOPIC_TELEMETRY, 0, true,
-                                  reinterpret_cast<const uint8_t *>(slot->payload), slot->len);
-    if (pid > 0U) {
+    if (publish_outbox_slot(ctx, now_ms, MQTT_TOPIC_TELEMETRY, true, slot->payload, slot->len,
+                            &slot->retries, &ctx->tel_outbox.published, &ctx->tel_outbox.errors)) {
         mqtt_tel_outbox_pop(&ctx->tel_outbox);
-        ctx->tel_outbox.published++;
-        ctx->last_pub_fail_ms = 0UL;
-    } else {
-        ctx->last_pub_fail_ms = now_ms;
-        if (++slot->retries >= MQTT_PUBLISH_MAX_RETRIES) {
-            mqtt_tel_outbox_pop(&ctx->tel_outbox);
-            ctx->tel_outbox.errors++;
-        }
     }
     return true;
 }
@@ -995,11 +1013,31 @@ static void poll_mqtt_resolving(mqtt_mgr_t *ctx, uint32_t now_ms) {
 
 static void poll_mqtt_connecting(mqtt_mgr_t *ctx, uint32_t now_ms) {
     if (g_mqtt.connected()) {
-        ctx->state = MQTT_ST_CONNECTED;
+        on_mqtt_connect(false);
     } else if (elapsed_ms_safe(now_ms, ctx->state_since_ms) >= MQTT_CONNECT_TIMEOUT_MS) {
         mqtt_handle_failover(ctx, now_ms);
-        g_mqtt.disconnect(true);
     }
+}
+
+static bool try_sub_topic(mqtt_mgr_t *ctx, uint32_t now_ms, bool *flag, const char *topic) {
+    if (*flag) return true;
+    *flag = (g_mqtt.subscribe(topic, 0) > 0U);
+    if (!(*flag)) ctx->last_pub_fail_ms = now_ms;
+    return *flag;
+}
+
+static void poll_mqtt_subs(mqtt_mgr_t *ctx, uint32_t now_ms) {
+    if ((ctx->sub_watlvl_ok && ctx->sub_cmd_ok && ctx->sub_mon_mac_ok) ||
+        g_mqtt.queueSize() > 0U) {
+        return;
+    }
+    if (ctx->last_pub_fail_ms != 0UL &&
+        elapsed_ms_safe(now_ms, ctx->last_pub_fail_ms) < MQTT_PUBLISH_RETRY_MS) {
+        return;
+    }
+    if (!try_sub_topic(ctx, now_ms, &ctx->sub_watlvl_ok, MQTT_TOPIC_WATLVL)) return;
+    if (!try_sub_topic(ctx, now_ms, &ctx->sub_cmd_ok, MQTT_TOPIC_CMD)) return;
+    (void)try_sub_topic(ctx, now_ms, &ctx->sub_mon_mac_ok, MQTT_TOPIC_MON_MAC);
 }
 
 static void poll_mqtt_connected(mqtt_mgr_t *ctx, uint32_t now_ms, bool ota_busy,
@@ -1010,10 +1048,8 @@ static void poll_mqtt_connected(mqtt_mgr_t *ctx, uint32_t now_ms, bool ota_busy,
         mqtt_handle_failover(ctx, now_ms);
         return;
     }
-    if (!ctx->sub_watlvl_ok)  ctx->sub_watlvl_ok  = (g_mqtt.subscribe(MQTT_TOPIC_WATLVL, 0) > 0U);
-    if (!ctx->sub_cmd_ok)     ctx->sub_cmd_ok     = (g_mqtt.subscribe(MQTT_TOPIC_CMD, 0) > 0U);
-    if (!ctx->sub_mon_mac_ok) ctx->sub_mon_mac_ok = (g_mqtt.subscribe(MQTT_TOPIC_MON_MAC, 0) > 0U);
     if (!ota_busy) {
+        poll_mqtt_subs(ctx, now_ms);
         mqtt_queue_telemetry(ctx, now_ms, pump, input, ina, wifi, en);
         mqtt_drain_outboxes(ctx, now_ms, pump, en);
     }

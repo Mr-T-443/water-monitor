@@ -42,6 +42,7 @@
 #define WIFI_RECONNECT_MAX_MS   30000UL
 #define WIFI_PING_INTERVAL_MS   12000UL     // Async ICMP ping cadence to Wi-Fi gateway
 #define WIFI_PING_TIMEOUT_MS    2000UL      // Async ICMP reply timeout
+#define WIFI_PING_ZOMBIE_MISSES 10U         // Consecutive GW ping misses (after prior RX) -> Wi-Fi recovery
 #define WIFI_PING_ICMP_ID       0x5043U     // "PC" ICMP Echo ID for node_pump_controller
 
 /* ============================================================================

@@ -41,7 +41,7 @@ void buzzer_init(buzzer_t *ctx, uint32_t now_ms) {
 }
 
 void buzzer_play(buzzer_t *ctx, buzzer_pat_t pat, uint32_t now_ms) {
-    if (!ctx || pat == BUZ_PAT_NONE) return;
+    if (!ctx || pat == BUZ_PAT_NONE || pat > BUZ_PAT_FAULT_ALARM) return;
     if (ctx->active_pat != BUZ_PAT_NONE && pat < ctx->active_pat) {
         return; // Keep higher-priority alarm/confirmation intact
     }
@@ -55,7 +55,9 @@ void buzzer_play(buzzer_t *ctx, buzzer_pat_t pat, uint32_t now_ms) {
 
 bool buzzer_step(buzzer_t *ctx, uint32_t now_ms, bool fault_active) {
     if (!ctx) return false;
-    if (ctx->active_pat == BUZ_PAT_NONE && fault_active &&
+    if (!fault_active) {
+        ctx->last_remind_ms = now_ms;
+    } else if (ctx->active_pat == BUZ_PAT_NONE &&
         elapsed_ms_safe(now_ms, ctx->last_remind_ms) >= BUZZER_FAULT_REPEAT_MS) {
         buzzer_play(ctx, BUZ_PAT_FAULT_REMIND, now_ms);
     }

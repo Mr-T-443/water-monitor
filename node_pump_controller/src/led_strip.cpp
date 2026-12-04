@@ -7,11 +7,13 @@
 #endif
 
 static led_rgb_t scale_rgb(led_rgb_t c, uint8_t scale) {
-    led_rgb_t out;
-    out.r = static_cast<uint8_t>((static_cast<uint16_t>(c.r) * scale) / 255U);
-    out.g = static_cast<uint8_t>((static_cast<uint16_t>(c.g) * scale) / 255U);
-    out.b = static_cast<uint8_t>((static_cast<uint16_t>(c.b) * scale) / 255U);
-    return out;
+    if (scale == 0U) return { 0U, 0U, 0U };
+    uint16_t m = static_cast<uint16_t>(scale) + 1U;
+    return {
+        static_cast<uint8_t>((static_cast<uint16_t>(c.r) * m) >> 8),
+        static_cast<uint8_t>((static_cast<uint16_t>(c.g) * m) >> 8),
+        static_cast<uint8_t>((static_cast<uint16_t>(c.b) * m) >> 8)
+    };
 }
 
 static void fill_all(led_strip_t *ctx, led_rgb_t c) {
@@ -44,7 +46,8 @@ void led_strip_init(led_strip_t *ctx, uint32_t now_ms) {
 void led_strip_flash(led_strip_t *ctx, led_rgb_t color, uint32_t dur_ms, uint32_t now_ms) {
     if (!ctx || dur_ms == 0UL) return;
     ctx->flash_color = color;
-    ctx->flash_until_ms = now_ms + dur_ms;
+    ctx->flash_start_ms = now_ms;
+    ctx->flash_dur_ms = dur_ms;
     ctx->flash_active = true;
 }
 
@@ -78,6 +81,7 @@ static void render_fault_strobe(led_strip_t *ctx, uint32_t now_ms) {
 }
 
 static void render_no_link(led_strip_t *ctx, uint32_t now_ms) {
+    ctx->disp_primed = false;
     fill_all(ctx, { 0U, 0U, 0U });
     uint8_t phase = static_cast<uint8_t>((now_ms / 140UL) % 14UL);
     uint8_t idx = (phase < 8U) ? phase : static_cast<uint8_t>(14U - phase);
@@ -135,7 +139,7 @@ void led_strip_render(led_strip_t *ctx, const led_view_t *view, uint32_t now_ms)
         return;
     }
     if (ctx->flash_active) {
-        if ((int32_t)(ctx->flash_until_ms - now_ms) > 0) {
+        if (elapsed_ms_safe(now_ms, ctx->flash_start_ms) < ctx->flash_dur_ms) {
             fill_all(ctx, ctx->flash_color);
             return;
         }

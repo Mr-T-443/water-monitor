@@ -19,7 +19,9 @@ void input_mgr_init(input_mgr_t *ctx, uint32_t now_ms) {
 }
 
 static uint16_t median_u16(const uint16_t *ring, uint8_t count) {
-    uint16_t s[5];
+    if (count == 0U) return 0U;
+    if (count > 5U) count = 5U;
+    uint16_t s[5] = {0};
     for (uint8_t i = 0U; i < count; i++) s[i] = ring[i];
     for (uint8_t i = 1U; i < count; i++) {
         uint16_t key = s[i];
@@ -241,6 +243,13 @@ void input_mgr_hw_init(input_mgr_t *ctx, uint32_t now_ms) {
     ctx->candidate_mode = ctx->mode;
     ctx->mode_initialized = true;
     ctx->mode_changed_flag = false;
+
+    // Anti-tiedown safety: if a physical button is held/shorted at boot, require release first
+    if (digitalRead(BTN_START_PIN) == LOW || digitalRead(BTN_STOP_PIN) == LOW) {
+        ctx->start_pressed = (digitalRead(BTN_START_PIN) == LOW);
+        ctx->stop_pressed  = (digitalRead(BTN_STOP_PIN) == LOW);
+        ctx->btn_fsm = BTN_FSM_WAIT_RELEASE;
+    }
 }
 
 void input_mgr_poll(input_mgr_t *ctx, uint32_t now_ms) {

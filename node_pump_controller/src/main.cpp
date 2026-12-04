@@ -61,6 +61,7 @@ static void on_ota_safety_stop(void *arg) {
     pump_ctrl_force_off(&g_pump, &g_nv, now_ms, ep);
     pump_hw_force_off();
     (void)nv_store_commit(&g_nv);
+    mqtt_mgr_shutdown(&g_mqtt_mgr);
     buzzer_init(&g_buzzer, now_ms);
     buzzer_poll(&g_buzzer, now_ms, false);
 }
@@ -98,7 +99,7 @@ static void handle_local_inputs(uint32_t now_ms) {
     }
 
     input_btn_evt_t evt = input_mgr_consume_evt(&g_input);
-    if (evt == INPUT_EVT_START) {
+    if (evt == INPUT_EVT_START && !g_reboot_pending) {
         bool ok = pump_ctrl_request_start(&g_pump, &g_nv, false, now_ms, ep);
         feedback_action(ok, { 0U, 255U, 60U }, now_ms);
     } else if (evt == INPUT_EVT_STOP) {
@@ -122,7 +123,7 @@ static void handle_remote_cmd(pump_cmd_t cmd, uint32_t now_ms) {
         mqtt_mgr_request_fill_history(&g_mqtt_mgr);
         return;
     }
-    if (cmd == PUMP_CMD_START) {
+    if (cmd == PUMP_CMD_START && !g_reboot_pending) {
         bool ok = pump_ctrl_request_start(&g_pump, &g_nv, true, now_ms, ep);
         feedback_action(ok, { 0U, 255U, 60U }, now_ms);
     } else if (cmd == PUMP_CMD_STOP) {
@@ -241,7 +242,11 @@ void loop(void) {
 
     // 3. Deterministic safety, pump control & non-blocking dual-relay sequencing
     bool mqtt_ok = wifi_ok && mqtt_mgr_is_connected(&g_mqtt_mgr);
-    pump_ctrl_poll(&g_pump, &g_nv, now_ms, mqtt_ok, g_cached_ep_ok, g_cached_ep_s);
+    if (g_reboot_pending) {
+        pump_ctrl_step_relays(&g_pump, now_ms);
+    } else {
+        pump_ctrl_poll(&g_pump, &g_nv, now_ms, mqtt_ok, g_cached_ep_ok, g_cached_ep_s);
+    }
     pump_hw_write(g_pump.ssr_on, g_pump.mech_relay_on);
     drain_pump_events(now_ms);
     if (pump_ctrl_consume_fill_hist_dirty(&g_pump)) {

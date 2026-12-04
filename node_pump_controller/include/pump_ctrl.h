@@ -107,6 +107,7 @@ typedef struct {
     bool              lvl_valid;
     bool              rx_pulse_pending;
     uint32_t          last_seq;
+    uint32_t          last_msg_epoch_s;
     uint32_t          last_rx_ms;
     uint32_t          last_mqtt_ms;
     uint32_t          last_espnow_ms;

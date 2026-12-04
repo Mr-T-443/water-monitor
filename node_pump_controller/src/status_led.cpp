@@ -27,11 +27,11 @@ bool status_led_eval(status_led_t *ctx, uint32_t now_ms, bool wifi_connected,
 
     if (rx_pulse) {
         ctx->pulse_active = true;
-        ctx->pulse_until_ms = now_ms + STATUS_LED_RX_PULSE_MS;
+        ctx->pulse_start_ms = now_ms;
     }
 
     if (ctx->pulse_active) {
-        if ((int32_t)(ctx->pulse_until_ms - now_ms) > 0) {
+        if (elapsed_ms_safe(now_ms, ctx->pulse_start_ms) < STATUS_LED_RX_PULSE_MS) {
             ctx->led_on = true;
             return true;
         }

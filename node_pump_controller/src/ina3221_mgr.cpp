@@ -34,14 +34,15 @@ uint16_t ina3221_raw_bus_to_mv(uint16_t raw_reg) {
     // Bits [15:3] = bus voltage, 8 mV/LSB (sign bit 15 clamped for negative glitch)
     int16_t signed_raw = static_cast<int16_t>(raw_reg);
     if (signed_raw <= 0) return 0U;
-    uint32_t mv = static_cast<uint32_t>(signed_raw >> 3) * 8UL;
+    uint32_t mv = static_cast<uint32_t>(static_cast<uint16_t>(signed_raw) & 0xFFF8U);
     return (mv > INA_BUS_MAX_MV) ? INA_BUS_MAX_MV : static_cast<uint16_t>(mv);
 }
 
 int16_t ina3221_raw_shunt_to_0p01mv(int16_t raw_reg) {
-    // Bits [15:3] = signed 2's complement shunt voltage, 40 uV/LSB = 4 x 0.01 mV
-    int32_t steps = static_cast<int32_t>(raw_reg >> 3);
-    int32_t val = steps * 4L;
+    // Bits [15:3] = signed 2's complement shunt voltage, 40 uV/LSB = 4 x 0.01 mV (portable UB-free)
+    int16_t masked = static_cast<int16_t>(static_cast<uint16_t>(raw_reg) & 0xFFF8U);
+    int32_t steps = static_cast<int32_t>(masked) / 8;
+    int32_t val = steps * 4;
 #if INA3221_INVERT_SHUNT
     val = -val;
 #endif
@@ -69,6 +70,8 @@ int32_t ina3221_calc_pwr_mw(uint16_t bus_mv, int32_t cur_0p1ma) {
 
 template <typename T>
 static T trimmed_mean_t(const T *win, uint8_t cnt) {
+    if (cnt == 0U) return static_cast<T>(0);
+    if (cnt > INA3221_WIN_CAP) cnt = INA3221_WIN_CAP;
     T s[INA3221_WIN_CAP];
     for (uint8_t i = 0U; i < cnt; i++) s[i] = win[i];
     for (uint8_t i = 1U; i < cnt; i++) {
@@ -146,9 +149,10 @@ static bool i2c_read_u16(uint8_t addr, uint8_t reg, uint16_t *out) {
     Wire.write(reg);
     if (Wire.endTransmission(true) != 0U) return false;
     if (Wire.requestFrom(static_cast<int>(addr), 2) != 2) return false;
-    uint16_t hi = static_cast<uint16_t>(Wire.read());
-    uint16_t lo = static_cast<uint16_t>(Wire.read());
-    *out = static_cast<uint16_t>((hi << 8) | lo);
+    int hi = Wire.read();
+    int lo = Wire.read();
+    if (hi < 0 || lo < 0) return false;
+    *out = static_cast<uint16_t>((static_cast<uint16_t>(hi) << 8) | static_cast<uint16_t>(lo));
     return true;
 }
 
@@ -194,6 +198,7 @@ static void poll_ina_probe(ina3221_mgr_t *ctx, uint32_t now_ms) {
     ctx->addr_idx = static_cast<uint8_t>((ctx->addr_idx + 1U) & 3U);
 
     if (probe_addr(cand)) {
+        invalidate_all_rails(ctx);
         ctx->addr = cand;
         ctx->online = true;
         ctx->err_streak = 0U;
@@ -204,6 +209,7 @@ static void poll_ina_probe(ina3221_mgr_t *ctx, uint32_t now_ms) {
     }
     if (ctx->addr_idx == 0U) {
         ctx->online = false;
+        i2c_bus_recover();
         ctx->state = INA_ST_FAULT;
         ctx->state_since_ms = now_ms;
         ctx->backoff_ms = next_ina_backoff(ctx->backoff_ms);
@@ -240,9 +246,8 @@ static void poll_ina_wait_conv(ina3221_mgr_t *ctx, uint32_t now_ms) {
 void ina3221_hw_init(ina3221_mgr_t *ctx, uint32_t now_ms) {
     ina3221_mgr_init(ctx, now_ms);
 #if INA3221_ENABLED
-    Wire.begin(INA_I2C_SDA_PIN, INA_I2C_SCL_PIN);
-    Wire.setClock(INA3221_I2C_HZ);
-    Wire.setClockStretchLimit(1000U);
+    // Clear any slave holding SDA low after an abrupt ESP reset mid-transaction
+    i2c_bus_recover();
 #endif
 }
 
