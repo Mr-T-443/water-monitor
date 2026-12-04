@@ -844,6 +844,10 @@
       </div>
 
       <div class="header-status-group">
+        <span class="pill pill-sm mono" title="Live Local Browser Clock">
+          <span style="color:var(--accent-cyan);">&#128339;</span>
+          <span id="hdrBrowserClock">--:--:--</span>
+        </span>
         <span class="pill" title="MQTT Broker WebSocket Connection">
           <span id="dotBroker" class="dot connecting"></span>
           <span id="lblBroker">MQTT</span>
@@ -878,6 +882,7 @@
 
     <nav class="tabs-bar" role="tablist">
       <button class="tab-btn active" data-tab="overview" role="tab">Overview</button>
+      <button class="tab-btn" data-tab="environment" role="tab">Environment</button>
       <button class="tab-btn" data-tab="sensors" role="tab">Sensors &amp; Power</button>
       <button class="tab-btn" data-tab="controls" role="tab">Controls &amp; Config</button>
       <button class="tab-btn" data-tab="inspector" role="tab">MQTT Inspector <span id="logCountBadge" class="badge badge-neutral mono">0</span></button>
@@ -954,7 +959,7 @@
           <div>
             <div class="flex-between" style="font-size:11px; color:var(--text-secondary); margin-bottom:2px;">
               <span>Tank Level Trend (last 90 samples)</span>
-              <span id="ovWatlvlEp" class="mono">Clock: --</span>
+              <span id="ovWatlvlEp" class="mono">Seq: -- &bull; Clock: --</span>
             </div>
             <div class="spark-wrap"><svg id="sparkTank" class="spark-svg" viewBox="0 0 300 46" preserveAspectRatio="none"></svg></div>
           </div>
@@ -996,20 +1001,28 @@
             <button id="btnPumpOff" class="btn btn-rose" data-pump-cmd="pump_off">STOP PUMP</button>
           </div>
           <div id="pumpModeHint" class="hint mono" style="margin-top:-4px;">
-            Physical A0 switch sets AUTO/MANUAL (MQTT mode changes disabled).
+            Physical A0 switch sets AUTO/MANUAL. Manual START works in both modes when safe.
+          </div>
+          <div class="flex-between" style="font-size:11px; color:var(--text-secondary);">
+            <span>Auto Schedules (IST):</span>
+            <div class="flex-row" style="gap:6px;">
+              <span id="schedSlot0" class="badge badge-neutral mono">07:00</span>
+              <span id="schedSlot1" class="badge badge-neutral mono">15:00</span>
+              <span id="schedSlot2" class="badge badge-neutral mono">21:00</span>
+            </div>
           </div>
 
           <div class="interlock-box">
             <strong>Firmware Safety Interlocks (<code class="mono">pump_ctrl.cpp</code>):</strong>
             <ul>
-              <li><strong>Auto (<span class="mono">A0</span> LOW):</strong> 07:00 IST daily fill (<span class="mono">lvl &le; 4</span> &rarr; <span class="mono">5</span>), Auto ON <span class="mono">lvl == 0</span>, Stop <span class="mono">lvl &ge; 5</span>, Link-loss &gt; 20 s &rarr; OFF</li>
-              <li><strong>Manual (<span class="mono">A0</span> HIGH):</strong> Explicit START/STOP only (3 s button or MQTT); ignores <span class="mono">0/5</span> levels &amp; 07:00 schedule</li>
-              <li><strong>Always-Active Lockout:</strong> 30 min max-run &amp; universal 5 min fill-check (must rise <span class="mono">&ge; +1</span> lvl; <span class="mono">0&rarr;1</span>, etc.) latch a 3 h fault (hold START+STOP 3 s to clear)</li>
+              <li><strong>Auto (<span class="mono">A0</span> LOW):</strong> 07:00, 15:00 &amp; 21:00 IST fills (<span class="mono">lvl &le; 4</span> &rarr; <span class="mono">5</span>), Auto ON on <strong>2&times;</strong> <span class="mono">lvl == 0</span>, Stop on <strong>4&times;</strong> <span class="mono">lvl == 5</span>, Manual START allowed (<span class="mono">lvl &lt; 5</span>), Link-loss &gt; 20 s &rarr; OFF</li>
+              <li><strong>Manual (<span class="mono">A0</span> HIGH):</strong> Explicit START/STOP (3 s button or MQTT); ignores <span class="mono">0/5</span> levels &amp; schedules</li>
+              <li><strong>Always-Active Lockout:</strong> 30 min max-run &amp; 5 min <span class="mono">&ge; +1</span> level fill-check latch a 3 h fault (hold START+STOP 3 s to clear)</li>
             </ul>
           </div>
 
           <div class="flex-between">
-            <span class="hint mono">Seq: <strong id="ovPumpSeq">--</strong> &bull; RSSI: <strong id="ovPumpRssi">--</strong> &bull; Up: <strong id="ovPumpUp">--</strong></span>
+            <span class="hint mono">Seq: <strong id="ovPumpSeq">--</strong> &bull; RSSI: <strong id="ovPumpRssi">--</strong> &bull; Up: <strong id="ovPumpUp">--</strong> &bull; 7d Rbt: <strong id="ovPumpRbt">--</strong></span>
             <button id="btnQuickRebootPump" class="btn btn-sm btn-rose">Reboot ESP-12F</button>
           </div>
         </div>
@@ -1052,67 +1065,140 @@
           </table>
         </div>
       </div>
+    </section>
 
-      <!-- KPI Cards Row -->
-      <div class="grid grid-4 mt-16">
+    <!-- ==================== TAB 2: ENVIRONMENT ==================== -->
+    <section id="tab-environment" class="tab-panel">
+      <div class="grid grid-2">
         <!-- TDS -->
         <div class="card">
           <div class="card-header">
-            <div class="card-title">Water TDS</div>
-            <span class="badge badge-cyan">ppm</span>
+            <div class="card-title">Water Quality — TDS</div>
+            <span class="badge badge-cyan">24h Stats (ppm)</span>
           </div>
           <div>
             <span id="kpiTds" class="kpi-value mono">--</span><span class="kpi-unit">ppm</span>
           </div>
           <div id="kpiTdsTuple" class="tuple-row mono">Avg -- &bull; Min -- &bull; Max --</div>
-          <div class="spark-wrap"><svg id="sparkTds" class="spark-svg" viewBox="0 0 240 46" preserveAspectRatio="none"></svg></div>
+          <div class="spark-wrap"><svg id="sparkTds" class="spark-svg" viewBox="0 0 300 46" preserveAspectRatio="none"></svg></div>
         </div>
 
         <!-- Water Temperature -->
         <div class="card">
           <div class="card-header">
-            <div class="card-title">Water Temp (DS18B20)</div>
-            <span class="badge badge-blue">Primary</span>
+            <div class="card-title">Water Temperature (DS18B20 Primary)</div>
+            <span class="badge badge-blue">24h Stats (&deg;C)</span>
           </div>
           <div>
             <span id="kpiWaterT" class="kpi-value mono">--</span><span class="kpi-unit">&deg;C</span>
           </div>
           <div id="kpiWaterTTuple" class="tuple-row mono">Avg -- &bull; Min -- &bull; Max --</div>
-          <div class="spark-wrap"><svg id="sparkWaterT" class="spark-svg" viewBox="0 0 240 46" preserveAspectRatio="none"></svg></div>
+          <div class="spark-wrap"><svg id="sparkWaterT" class="spark-svg" viewBox="0 0 300 46" preserveAspectRatio="none"></svg></div>
         </div>
+      </div>
 
-        <!-- Ambient SHT40 -->
+      <div class="grid grid-2 mt-16">
+        <!-- Ambient SHT40 (Temp + Humidity with full Avg/Min/Max) -->
         <div class="card">
           <div class="card-header">
-            <div class="card-title">Ambient (SHT40)</div>
+            <div class="card-title">Ambient Temp &amp; Humidity (SHT40)</div>
             <span id="kpiDewBadge" class="badge badge-neutral mono">Dew --</span>
           </div>
-          <div class="flex-between">
-            <div><span id="kpiAmbT" class="kpi-value mono">--</span><span class="kpi-unit">&deg;C</span></div>
-            <div><span id="kpiAmbRh" class="kpi-value mono" style="font-size:22px;">--</span><span class="kpi-unit">%RH</span></div>
+          <div class="grid grid-2" style="gap:10px;">
+            <div class="mini-stat">
+              <div class="mini-stat-label">Temperature</div>
+              <div><span id="kpiAmbT" class="kpi-value mono" style="font-size:24px;">--</span><span class="kpi-unit">&deg;C</span></div>
+              <div id="kpiAmbTTuple" class="hint mono" style="margin-top:4px;">Avg -- &bull; Min -- &bull; Max --</div>
+            </div>
+            <div class="mini-stat">
+              <div class="mini-stat-label">Relative Humidity</div>
+              <div><span id="kpiAmbRh" class="kpi-value mono" style="font-size:24px;">--</span><span class="kpi-unit">%RH</span></div>
+              <div id="kpiAmbRhTuple" class="hint mono" style="margin-top:4px;">Avg -- &bull; Min -- &bull; Max --</div>
+            </div>
           </div>
-          <div id="kpiAmbNote" class="tuple-row mono">T Avg -- &bull; RH Avg --</div>
-          <div class="spark-wrap"><svg id="sparkAmb" class="spark-svg" viewBox="0 0 240 46" preserveAspectRatio="none"></svg></div>
+          <div id="kpiAmbNote" class="hint mono">SHT40 Live</div>
+          <div class="grid grid-2" style="gap:10px;">
+            <div>
+              <div class="hint" style="margin-bottom:2px;">Ambient Temp (&deg;C)</div>
+              <div class="spark-wrap"><svg id="sparkAmb" class="spark-svg" viewBox="0 0 240 46" preserveAspectRatio="none"></svg></div>
+            </div>
+            <div>
+              <div class="hint" style="margin-bottom:2px;">Humidity (%RH)</div>
+              <div class="spark-wrap"><svg id="sparkAmbRh" class="spark-svg" viewBox="0 0 240 46" preserveAspectRatio="none"></svg></div>
+            </div>
+          </div>
         </div>
 
-        <!-- Barometer & Rain -->
+        <!-- Barometer BMP280 (Pressure + Altitude + Temp with full Avg/Min/Max) -->
         <div class="card">
           <div class="card-header">
-            <div class="card-title">Barometer &amp; Rain</div>
-            <span id="kpiRainBadge" class="badge badge-neutral">Rain: --</span>
+            <div class="card-title">Barometer &amp; Altitude (BMP280)</div>
+            <span class="badge badge-neutral">24h Stats</span>
           </div>
           <div>
             <span id="kpiPress" class="kpi-value mono">--</span><span class="kpi-unit">hPa</span>
+            <div id="kpiPressTuple" class="tuple-row mono" style="margin-top:4px;">Avg -- &bull; Min -- &bull; Max --</div>
           </div>
-          <div id="kpiPressTuple" class="tuple-row mono">Alt -- m &bull; BMP T -- &deg;C</div>
-          <div class="spark-wrap"><svg id="sparkPress" class="spark-svg" viewBox="0 0 240 46" preserveAspectRatio="none"></svg></div>
+          <div class="grid grid-2" style="gap:10px;">
+            <div class="mini-stat">
+              <div class="mini-stat-label">Barometric Altitude</div>
+              <div id="envBmpAltLive" class="mini-stat-val mono">-- m</div>
+              <div id="envBmpAltTuple" class="hint mono" style="margin-top:4px;">Avg -- &bull; Min -- &bull; Max --</div>
+            </div>
+            <div class="mini-stat">
+              <div class="mini-stat-label">BMP280 Die Temp</div>
+              <div id="envBmpTLive" class="mini-stat-val mono">-- &deg;C</div>
+              <div id="envBmpTTuple" class="hint mono" style="margin-top:4px;">Avg -- &bull; Min -- &bull; Max --</div>
+            </div>
+          </div>
+          <div class="spark-wrap"><svg id="sparkPress" class="spark-svg" viewBox="0 0 300 46" preserveAspectRatio="none"></svg></div>
+        </div>
+      </div>
+
+      <div class="grid grid-2 mt-16">
+        <!-- Rain Plate -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Rainwater Sensor Plate (AO)</div>
+            <span id="kpiRainBadge" class="badge badge-neutral">Rain: --</span>
+          </div>
+          <div class="mini-stat">
+            <div class="mini-stat-label">Analog Pad Reading (D12 / A11)</div>
+            <div id="sensRainLive" class="mini-stat-val mono">-- ADC / -- V</div>
+            <div class="bar-track" style="margin-top:8px;"><div id="sensRainBar" class="bar-fill" style="width:0%; background:var(--accent-blue);"></div></div>
+            <div id="sensRainLabel" class="hint" style="margin-top:4px;">Dry &approx; 1023 (5.0V)</div>
+          </div>
+        </div>
+
+        <!-- DS18B20 1-Wire Bus -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">DS18B20 1-Wire Temperature Bus</div>
+            <span id="dsCountBadge" class="badge badge-neutral">0 sensors</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Sensor / ROM</th>
+                  <th>Live</th>
+                  <th>24h Avg / Min / Max</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyDs18b20" class="mono">
+                <tr><td colspan="4" style="text-align:center; color:var(--text-secondary);">Waiting for Leonardo telemetry...</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="hint">Dynamic ROM keys (16-hex, family <code class="mono">28</code>) appear automatically when plugged in and evict after 2 clean scans when unplugged.</div>
         </div>
       </div>
     </section>
 
-    <!-- ==================== TAB 2: SENSORS & POWER ==================== -->
+    <!-- ==================== TAB 3: SENSORS & POWER ==================== -->
     <section id="tab-sensors" class="tab-panel">
-      <!-- Graphite Probes & Adjacent Resistance -->
+      <!-- Graphite Probes & Ultrasonic -->
       <div class="grid grid-2">
         <div class="card">
           <div class="card-header">
@@ -1146,36 +1232,28 @@
           </div>
         </div>
 
-        <!-- DS18B20 1-Wire Bus -->
         <div class="card">
           <div class="card-header">
-            <div class="card-title">DS18B20 1-Wire Temperature Bus</div>
-            <span id="dsCountBadge" class="badge badge-neutral">0 sensors</span>
+            <div class="card-title">Ultrasonic Level Sensor (Future Ready)</div>
+            <span class="card-subtitle">A02YYUW / AJ-SR04M (D11/PB7)</span>
           </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Sensor / ROM</th>
-                  <th>Live</th>
-                  <th>24h Avg / Min / Max</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody id="tbodyDs18b20" class="mono">
-                <tr><td colspan="4" style="text-align:center; color:var(--text-secondary);">Waiting for Leonardo telemetry...</td></tr>
-              </tbody>
-            </table>
+          <div class="mini-stat">
+            <div class="mini-stat-label">Air-Gap Distance (24h Stats)</div>
+            <div id="sensUsonicLive" class="mini-stat-val mono">-- mm</div>
+            <div id="sensUsonicTuple" class="hint mono" style="margin-top:4px;">Avg -- &bull; Min -- &bull; Max --</div>
           </div>
-          <div class="hint">Dynamic ROM keys (16-hex, family <code class="mono">28</code>) appear automatically when plugged in and evict after 2 clean scans when unplugged.</div>
+          <div>
+            <div class="hint" style="margin-bottom:2px;">Ultrasonic Distance Trend (mm)</div>
+            <div class="spark-wrap"><svg id="sparkUsonic" class="spark-svg" viewBox="0 0 300 46" preserveAspectRatio="none"></svg></div>
+          </div>
         </div>
       </div>
 
-      <!-- INA3221 Power & Ultrasonic/Rain -->
+      <!-- INA3221 Power (Leonardo & ESP-12F side by side) -->
       <div class="grid grid-2 mt-16">
         <div class="card">
           <div class="card-header">
-            <div class="card-title">INA3221 3-Rail Power Monitor</div>
+            <div class="card-title">Leonardo INA3221 3-Rail Power</div>
             <span class="card-subtitle">0.100 &Omega; shunt &bull; Signed current/power</span>
           </div>
           <div class="table-wrap">
@@ -1200,25 +1278,26 @@
 
         <div class="card">
           <div class="card-header">
-            <div class="card-title">Ultrasonic &amp; Rain Plate</div>
-            <span class="card-subtitle">A02YYUW / AJ-SR04M &amp; AO (D12/A11)</span>
+            <div class="card-title">ESP-12F INA3221 3-Rail Power</div>
+            <span id="pumpInaBadge" class="badge badge-neutral">Waiting</span>
           </div>
-          <div class="grid grid-2" style="gap:10px;">
-            <div class="mini-stat">
-              <div class="mini-stat-label">Ultrasonic Distance</div>
-              <div id="sensUsonicLive" class="mini-stat-val mono">-- mm</div>
-              <div id="sensUsonicTuple" class="hint mono" style="margin-top:4px;">Avg -- &bull; Min -- &bull; Max --</div>
-            </div>
-            <div class="mini-stat">
-              <div class="mini-stat-label">Rain Plate (AO)</div>
-              <div id="sensRainLive" class="mini-stat-val mono">-- ADC / -- V</div>
-              <div class="bar-track" style="margin-top:6px;"><div id="sensRainBar" class="bar-fill" style="width:0%; background:var(--accent-blue);"></div></div>
-              <div id="sensRainLabel" class="hint" style="margin-top:3px;">Dry &approx; 1023 (5.0V)</div>
-            </div>
-          </div>
-          <div>
-            <div class="hint" style="margin-bottom:2px;">Ultrasonic Distance Trend (mm)</div>
-            <div class="spark-wrap"><svg id="sparkUsonic" class="spark-svg" viewBox="0 0 300 46" preserveAspectRatio="none"></svg></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Rail</th>
+                  <th>Bus (V)</th>
+                  <th>Current (mA)</th>
+                  <th>Power (W)</th>
+                  <th>Shunt (mV)</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyPumpIna" class="mono">
+                <tr><td>24V</td><td colspan="4" style="color:var(--text-secondary);">--</td></tr>
+                <tr><td>5V</td><td colspan="4" style="color:var(--text-secondary);">--</td></tr>
+                <tr><td>3.3V</td><td colspan="4" style="color:var(--text-secondary);">--</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </div>
@@ -1235,6 +1314,8 @@
             <div class="mini-stat"><div class="mini-stat-label">Host / IP</div><div id="espHostIp" class="hint mono" style="color:var(--text-primary); font-weight:600; margin-top:3px;">--</div></div>
             <div class="mini-stat"><div class="mini-stat-label">Wi-Fi RSSI / GW Ping</div><div id="espRssi" class="mini-stat-val mono">-- dBm</div></div>
             <div class="mini-stat"><div class="mini-stat-label">Uptime</div><div id="espUp" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">7d Reboot In</div><div id="espRbt" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">ADC (A0)</div><div id="espAdc" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
             <div class="mini-stat"><div class="mini-stat-label">ESP-NOW Link / RTT</div><div id="espLink" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
           </div>
           <div>
@@ -1271,10 +1352,12 @@
           </div>
           <div class="mini-stat-grid">
             <div class="mini-stat"><div class="mini-stat-label">Host / IP / MAC</div><div id="pumpHostIp" class="hint mono" style="color:var(--text-primary); font-weight:600; margin-top:3px;">--</div></div>
-            <div class="mini-stat"><div class="mini-stat-label">Wi-Fi RSSI / GW / ADC</div><div id="pumpRssi2" class="mini-stat-val mono">-- dBm</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Wi-Fi RSSI / GW Ping</div><div id="pumpRssi2" class="mini-stat-val mono">-- dBm</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Uptime / 7d Reboot</div><div id="pumpRbt" class="mini-stat-val mono" style="font-size:13px;">-- / --</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">ADC (A0 Mode Sw)</div><div id="pumpAdc" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
             <div class="mini-stat"><div class="mini-stat-label">RX (MQTT / EN / RTT / ACK)</div><div id="pumpRx" class="mini-stat-val mono" style="font-size:14px;">-- / -- / --</div></div>
             <div class="mini-stat"><div class="mini-stat-label">Dup / Stale / Drop</div><div id="pumpDrops" class="mini-stat-val mono" style="font-size:14px;">-- / -- / --</div></div>
-            <div class="mini-stat"><div class="mini-stat-label">Schedule Day / Rec</div><div id="pumpSched" class="mini-stat-val mono" style="font-size:14px;">-- / --</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Sched Day / Slots / Rec</div><div id="pumpSched" class="mini-stat-val mono" style="font-size:13px;">--</div></div>
             <div class="mini-stat"><div class="mini-stat-label">Faults / Lockout</div><div id="pumpFaultStat" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
           </div>
           <div>
@@ -1285,41 +1368,14 @@
         </div>
       </div>
 
-      <!-- ESP-12F INA3221 & Events Row -->
-      <div class="grid grid-2 mt-16">
-        <div class="card">
-          <div class="card-header">
-            <div class="card-title">ESP-12F INA3221 3-Rail Power</div>
-            <span id="pumpInaBadge" class="badge badge-neutral">Waiting</span>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Rail</th>
-                  <th>Bus (V)</th>
-                  <th>Current (mA)</th>
-                  <th>Power (W)</th>
-                  <th>Shunt (mV)</th>
-                </tr>
-              </thead>
-              <tbody id="tbodyPumpIna" class="mono">
-                <tr><td>24V</td><td colspan="4" style="color:var(--text-secondary);">--</td></tr>
-                <tr><td>5V</td><td colspan="4" style="color:var(--text-secondary);">--</td></tr>
-                <tr><td>3.3V</td><td colspan="4" style="color:var(--text-secondary);">--</td></tr>
-              </tbody>
-            </table>
-          </div>
+      <!-- Pump Events Row -->
+      <div class="card mt-16">
+        <div class="card-header">
+          <div class="card-title">Pump Controller Events (<code class="mono">/events</code>)</div>
+          <span id="pumpEvtCount" class="badge badge-neutral mono">0</span>
         </div>
-
-        <div class="card">
-          <div class="card-header">
-            <div class="card-title">Pump Controller Events (<code class="mono">/events</code>)</div>
-            <span id="pumpEvtCount" class="badge badge-neutral mono">0</span>
-          </div>
-          <div id="pumpEvtList" class="log-list" style="max-height:190px; min-height:110px;">
-            <div class="hint" style="padding:12px; text-align:center;">No pump events received yet...</div>
-          </div>
+        <div id="pumpEvtList" class="log-list" style="max-height:200px; min-height:100px;">
+          <div class="hint" style="padding:12px; text-align:center;">No pump events received yet...</div>
         </div>
       </div>
     </section>
@@ -1445,7 +1501,9 @@
         <div class="flex-row">
           <button id="btnTdsReset" class="btn btn-amber">Factory Reset ESP-07 Config (tds_reset)</button>
           <button id="btnRebootLeo" class="btn btn-rose">Reboot Water Monitor (Leonardo)</button>
+          <button id="btnRebootEsp07" class="btn btn-rose">Reboot Bridge (ESP-07)</button>
           <button id="btnRebootPump" class="btn btn-rose">Reboot Pump Controller (ESP-12F)</button>
+          <button id="btnMasterReboot" class="btn btn-rose" style="border-width:2px;">Master Reboot (All Boards)</button>
         </div>
       </div>
     </section>
@@ -1545,7 +1603,7 @@
       </div>
       <div class="modal-body">
         <div id="confirmBody" style="font-size:13px; line-height:1.5;"></div>
-        <div id="confirmPayload" class="code-preview"></div>
+        <div id="confirmPayload" class="code-preview" style="white-space:pre-wrap;"></div>
       </div>
       <div class="modal-footer">
         <button class="btn btn-sm" data-close-modal="modalConfirm">Cancel</button>
@@ -2083,6 +2141,7 @@
           tds: [],
           waterT: [],
           ambT: [],
+          ambRh: [],
           press: [],
           usonic: []
         },
@@ -2163,6 +2222,7 @@
           if (obj.probes && Array.isArray(obj.probes.tds)) pushSpark("tds", obj.probes.tds[0]);
           if (obj.ds18b20 && obj.ds18b20.water && Array.isArray(obj.ds18b20.water.t)) pushSpark("waterT", obj.ds18b20.water.t[0]);
           if (obj.sht40 && Array.isArray(obj.sht40.t)) pushSpark("ambT", obj.sht40.t[0]);
+          if (obj.sht40 && Array.isArray(obj.sht40.rh)) pushSpark("ambRh", obj.sht40.rh[0]);
           if (obj.bmp280 && Array.isArray(obj.bmp280.p)) pushSpark("press", obj.bmp280.p[0]);
           if (obj.usonic && Array.isArray(obj.usonic.mm)) pushSpark("usonic", obj.usonic.mm[0]);
           renderLeonardo();
@@ -2201,7 +2261,7 @@
         $("ovWlvl").textContent = wlvl !== null ? `${wlvl} / 5 (${wlvl * 20}%)` : "null";
         $("ovUlvl").textContent = ulvl !== null ? `${ulvl} / 5 (${ulvl * 20}%)` : "Disabled / null";
         $("ovMm").textContent = typeof d.mm === "number" ? `${d.mm} mm` : "null";
-        $("ovWatlvlEp").textContent = `Clock: ${fmtEpoch(d.ep)}`;
+        $("ovWatlvlEp").textContent = `Seq: ${fmtInt(d.seq)} • Clock: ${fmtEpoch(d.ep)}`;
 
         // Anomaly check: wlvl === null while leonardo.probes has valid non-null readings
         const leo = state.leonardo.data;
@@ -2310,13 +2370,34 @@
         }
 
         const isManual = d.mode === "manual";
-        $("btnPumpOn").disabled = !isManual || hasFault || isOn;
-        $("btnPumpOn").classList.toggle("active-mode", isManual && isOn);
+        const lvlValid = typeof d.lvl === "number";
+        const canStart = !hasFault && !isOn && (isManual || (lvlValid && d.lvl < 5));
+        $("btnPumpOn").disabled = !canStart;
+        $("btnPumpOn").classList.toggle("active-mode", isOn && (d.reason === "mqtt" || d.reason === "button"));
         $("btnPumpOff").disabled = !isOn;
         $("btnPumpOff").classList.toggle("active-mode", !isOn);
-        $("pumpModeHint").textContent = isManual
-          ? `Manual mode active (A0 ADC ${d.adc ?? "--"}): START/STOP enabled.`
-          : `Auto mode active (A0 ADC ${d.adc ?? "--"}): switch A0 to MANUAL to remote-start; STOP works anytime.`;
+        if (hasFault) {
+          $("pumpModeHint").textContent = `Lockout active (${fault.toUpperCase()}): START disabled until cleared or expired.`;
+        } else if (isManual) {
+          $("pumpModeHint").textContent = `Manual mode active (A0 ADC ${d.adc ?? "--"}): START/STOP enabled anytime (safety timers active).`;
+        } else if (canStart) {
+          $("pumpModeHint").textContent = `Auto mode active (A0 ADC ${d.adc ?? "--"}): Manual START ready (lvl < 5); auto-stops at 4× lvl 5.`;
+        } else if (!isOn && !lvlValid) {
+          $("pumpModeHint").textContent = `Auto mode active (A0 ADC ${d.adc ?? "--"}): waiting for valid tank level before START.`;
+        } else if (!isOn && lvlValid && d.lvl >= 5) {
+          $("pumpModeHint").textContent = `Auto mode active (A0 ADC ${d.adc ?? "--"}): tank full (5/5) — START locked.`;
+        } else {
+          $("pumpModeHint").textContent = `Auto mode active (A0 ADC ${d.adc ?? "--"}): pump running; STOP works anytime.`;
+        }
+
+        const schedMask = typeof d.sched_mask === "number" ? d.sched_mask : 0;
+        ["07:00", "15:00", "21:00"].forEach((lbl, idx) => {
+          const el = $(`schedSlot${idx}`);
+          if (!el) return;
+          const done = (schedMask & (1 << idx)) !== 0;
+          el.textContent = done ? `${lbl} ✓` : lbl;
+          el.className = `badge mono ${done ? "badge-live" : "badge-neutral"}`;
+        });
 
         const fmtRttMs = (v) => (typeof v === "number" && Number.isFinite(v)) ? `${v.toFixed(1)} ms` : "-- ms";
         const rssiTxt = typeof d.rssi === "number" ? `${d.rssi} dBm` : "--";
@@ -2326,17 +2407,22 @@
         $("ovPumpSeq").textContent = fmtInt(d.seq);
         $("ovPumpRssi").textContent = `${rssiTxt} • GW ${gwTxt} • EN ${enRttTxt}`;
         $("ovPumpUp").textContent = fmtUptime(d.up);
+        const pumpRbtSec = typeof d.rbt === "number" ? d.rbt : (typeof d.up === "number" ? Math.max(0, 604800 - d.up) : null);
+        $("ovPumpRbt").textContent = fmtUptime(pumpRbtSec);
 
         // Sensors tab Pump Health card
         const macStr = d.mac || (state.pumpMac && state.pumpMac.mac) || "--";
         $("pumpHostIp").textContent = `${d.host || "--"} (${d.ip || "--"}) • ${macStr}`;
-        $("pumpRssi2").textContent = `${rssiTxt} / GW ${gwTxt} / ADC ${d.adc ?? "--"}`;
+        $("pumpRssi2").textContent = `${rssiTxt} / GW ${gwTxt}`;
+        $("pumpRbt").textContent = `${fmtUptime(d.up)} / ${fmtUptime(pumpRbtSec)}`;
+        $("pumpAdc").textContent = typeof d.adc === "number" ? `${d.adc} / 1023 (${mode})` : "--";
         const mrx = typeof d.mrx === "number" ? d.mrx : d.mqtt_rx;
         const erx = typeof d.erx === "number" ? d.erx : d.en_rx;
         const pok = typeof d.pok === "number" ? d.pok : d.pub_ok;
         $("pumpRx").textContent = `${fmtInt(mrx)} / ${fmtInt(erx)} / ${enRttTxt} / ${enAck}`;
         $("pumpDrops").textContent = `${fmtInt(d.dup)} / ${fmtInt(d.stale)} / ${fmtInt(d.drop)}`;
-        $("pumpSched").textContent = `${d.sched_day ?? 0} / ${d.rec ? "PENDING" : "OK"}`;
+        const doneSlots = [0, 1, 2].filter(i => (schedMask & (1 << i)) !== 0).length;
+        $("pumpSched").textContent = `Day ${d.sched_day ?? 0} • ${doneSlots}/3 • ${d.rec ? "REC" : "OK"}`;
         $("pumpFaultStat").textContent = `${fmtInt(d.flt_cnt)} / ${hasFault ? fmtDurS(d.flt_rem) : "None"}`;
 
         const freeHeap = Array.isArray(d.mem) && typeof d.mem[1] === "number" ? d.mem[1] : d.heap;
@@ -2458,6 +2544,9 @@
         $("espHostIp").textContent = `${d.host || "--"} (${d.ip || "--"})${macStr}`;
         $("espRssi").textContent = `${typeof d.rssi === "number" ? `${d.rssi} dBm` : "-- dBm"} / GW ${gwStr}`;
         $("espUp").textContent = fmtUptime(d.up);
+        const espRbtSec = typeof d.rbt === "number" ? d.rbt : (typeof d.up === "number" ? Math.max(0, 604800 - d.up) : null);
+        $("espRbt").textContent = fmtUptime(espRbtSec);
+        $("espAdc").textContent = typeof d.adc === "number" ? `${d.adc} / 1023` : "--";
         $("espLink").textContent = d.el === 1 ? `Peer OK (${enRttStr})` : "Down / Uncfg";
         $("espLink").style.color = d.el === 1 ? "var(--accent-emerald)" : "var(--text-secondary)";
 
@@ -2497,22 +2586,29 @@
         const shtRh = d.sht40 && Array.isArray(d.sht40.rh) ? d.sht40.rh : null;
         $("kpiAmbT").textContent = shtT ? fmtNum(shtT[0], 2) : "--";
         $("kpiAmbRh").textContent = shtRh ? fmtNum(shtRh[0], 1) : "--";
+        $("kpiAmbTTuple").textContent = shtT ? `Avg ${fmtNum(shtT[1], 2)} • Min ${fmtNum(shtT[2], 2)} • Max ${fmtNum(shtT[3], 2)} °C` : "Avg -- • Min -- • Max --";
+        $("kpiAmbRhTuple").textContent = shtRh ? `Avg ${fmtNum(shtRh[1], 1)} • Min ${fmtNum(shtRh[2], 1)} • Max ${fmtNum(shtRh[3], 1)} %` : "Avg -- • Min -- • Max --";
         if (!shtT || !shtRh) {
           $("kpiAmbNote").textContent = "Fault / 20s Heater Cooldown";
           $("kpiDewBadge").textContent = "Dew --";
         } else {
           const dp = magnusDewPoint(shtT[0], shtRh[0]);
           $("kpiDewBadge").textContent = dp !== null ? `Dew ${dp.toFixed(1)}°C` : "Dew --";
-          $("kpiAmbNote").textContent = `T Avg ${fmtNum(shtT[1], 1)}°C • RH Avg ${fmtNum(shtRh[1], 1)}%`;
+          $("kpiAmbNote").textContent = `24h Rolling Window • Dew Point ${dp !== null ? dp.toFixed(1) + " °C" : "--"}`;
         }
         renderSparkline("sparkAmb", state.sparks.ambT, "#10b981");
+        renderSparkline("sparkAmbRh", state.sparks.ambRh, "#06b6d4", 0, 100);
 
         // 4. BMP280 & Rain
         const bmpP = d.bmp280 && Array.isArray(d.bmp280.p) ? d.bmp280.p : null;
         const bmpA = d.bmp280 && Array.isArray(d.bmp280.alt) ? d.bmp280.alt : null;
         const bmpT = d.bmp280 && Array.isArray(d.bmp280.t) ? d.bmp280.t : null;
         $("kpiPress").textContent = bmpP ? fmtNum(bmpP[0], 2) : "--";
-        $("kpiPressTuple").textContent = `Alt ${bmpA ? fmtNum(bmpA[0], 1) : "--"} m • BMP T ${bmpT ? fmtNum(bmpT[0], 2) : "--"} °C`;
+        $("kpiPressTuple").textContent = bmpP ? `Avg ${fmtNum(bmpP[1], 2)} • Min ${fmtNum(bmpP[2], 2)} • Max ${fmtNum(bmpP[3], 2)} hPa` : "Avg -- • Min -- • Max --";
+        $("envBmpAltLive").textContent = bmpA ? `${fmtNum(bmpA[0], 1)} m` : "-- m";
+        $("envBmpAltTuple").textContent = bmpA ? `Avg ${fmtNum(bmpA[1], 1)} • Min ${fmtNum(bmpA[2], 1)} • Max ${fmtNum(bmpA[3], 1)} m` : "Avg -- • Min -- • Max --";
+        $("envBmpTLive").textContent = bmpT ? `${fmtNum(bmpT[0], 2)} °C` : "-- °C";
+        $("envBmpTTuple").textContent = bmpT ? `Avg ${fmtNum(bmpT[1], 2)} • Min ${fmtNum(bmpT[2], 2)} • Max ${fmtNum(bmpT[3], 2)} °C` : "Avg -- • Min -- • Max --";
         renderSparkline("sparkPress", state.sparks.press, "#8b5cf6");
 
         const rainAdc = d.rain && typeof d.rain.adc === "number" ? d.rain.adc : null;
@@ -2939,11 +3035,18 @@
       function openModal(id) { $(id).classList.add("open"); }
       function closeModal(id) { $(id).classList.remove("open"); }
 
-      function openConfirm(title, bodyHtml, topic, payloadObj) {
+      function openConfirm(title, bodyHtml, topicOrActions, payloadObj = null) {
         $("confirmTitle").textContent = title;
         $("confirmBody").innerHTML = bodyHtml;
-        $("confirmPayload").textContent = `${topic} -> ${JSON.stringify(payloadObj)}`;
-        state.confirmAction = () => publishCommand(topic, payloadObj);
+        const actions = Array.isArray(topicOrActions)
+          ? topicOrActions
+          : [{ topic: topicOrActions, payload: payloadObj }];
+        $("confirmPayload").textContent = actions
+          .map(a => `${a.topic} -> ${JSON.stringify(a.payload)}`)
+          .join("\n");
+        state.confirmAction = () => {
+          for (const a of actions) publishCommand(a.topic, a.payload);
+        };
         openModal("modalConfirm");
       }
 
@@ -3060,6 +3163,15 @@
         );
       });
 
+      $("btnRebootEsp07").addEventListener("click", () => {
+        openConfirm(
+          "Reboot Water Monitor Bridge (ESP-07)",
+          "ESP-07 will close MQTT cleanly and restart (<code class='mono'>up</code> resets near 0, <code class='mono'>rbt</code> resets near 7 days). Arduino Leonardo continues sampling.",
+          TOPICS.WATER_CMD,
+          { cmd: "reboot_esp" }
+        );
+      });
+
       const triggerPumpReboot = () => {
         openConfirm(
           "Reboot Pump Controller (ESP-12F)",
@@ -3070,6 +3182,17 @@
       };
       $("btnRebootPump").addEventListener("click", triggerPumpReboot);
       $("btnQuickRebootPump").addEventListener("click", triggerPumpReboot);
+
+      $("btnMasterReboot").addEventListener("click", () => {
+        openConfirm(
+          "Master Reboot — All 3 Boards",
+          "This immediately turns the <strong>pump relay OFF</strong> and reboots <strong>Arduino Leonardo</strong>, <strong>ESP-07 Bridge</strong>, and <strong>ESP-12F Pump Controller</strong> together.",
+          [
+            { topic: TOPICS.WATER_CMD, payload: { cmd: "reboot_all" } },
+            { topic: TOPICS.PUMP_CMD, payload: { cmd: "reboot" } }
+          ]
+        );
+      });
 
       // TDS Cal inputs
       $("inTdsPpm").addEventListener("input", validateTdsCal);
@@ -3235,6 +3358,15 @@
       });
 
       // Boot (strictly on-demand: connects only when visible and not paused)
+      function updateBrowserClock() {
+        const el = $("hdrBrowserClock");
+        if (!el) return;
+        el.textContent = new Date().toLocaleTimeString([], {
+          hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit"
+        });
+      }
+      updateBrowserClock();
+      setInterval(updateBrowserClock, 1000);
       initTheme();
       checkMixedContent(mqtt.settings);
       validateTdsCal();
