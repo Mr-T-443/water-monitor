@@ -9,7 +9,7 @@
        1. DESIGN TOKENS & THEME SYSTEM (Zero external dependencies)
        ========================================================================== */
     :root {
-      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 
       --radius-sm: 6px;
@@ -845,7 +845,7 @@
 
       <div class="header-status-group">
         <span class="pill pill-sm mono" title="Live Local Browser Clock">
-          <span style="color:var(--accent-cyan);">&#128339;</span>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--accent-cyan)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
           <span id="hdrBrowserClock">--:--:--</span>
         </span>
         <span class="pill" title="MQTT Broker WebSocket Connection">
@@ -953,6 +953,14 @@
                 <div class="mini-stat-label">Pump Arbitrated</div>
                 <div id="ovPumpLvl" class="mini-stat-val mono">--</div>
               </div>
+              <div class="mini-stat">
+                <div class="mini-stat-label">Water TDS</div>
+                <div id="ovTankTds" class="mini-stat-val mono" style="color:var(--accent-cyan);">-- ppm</div>
+              </div>
+              <div class="mini-stat">
+                <div class="mini-stat-label">Water Temp</div>
+                <div id="ovTankWaterT" class="mini-stat-val mono" style="color:var(--accent-blue);">-- &deg;C</div>
+              </div>
             </div>
           </div>
 
@@ -1012,19 +1020,72 @@
             </div>
           </div>
 
-          <div class="interlock-box">
-            <strong>Firmware Safety Interlocks (<code class="mono">pump_ctrl.cpp</code>):</strong>
-            <ul>
-              <li><strong>Auto (<span class="mono">A0</span> LOW):</strong> 07:00, 15:00 &amp; 21:00 IST fills (<span class="mono">lvl &le; 4</span> &rarr; <span class="mono">5</span>), Auto ON on <strong>2&times;</strong> <span class="mono">lvl == 0</span>, Stop on <strong>4&times;</strong> <span class="mono">lvl == 5</span>, Manual START allowed (<span class="mono">lvl &lt; 5</span>), Link-loss &gt; 20 s &rarr; OFF</li>
-              <li><strong>Manual (<span class="mono">A0</span> HIGH):</strong> Explicit START/STOP (3 s button or MQTT); ignores <span class="mono">0/5</span> levels &amp; schedules</li>
-              <li><strong>Always-Active Lockout:</strong> 30 min max-run &amp; 5 min <span class="mono">&ge; +1</span> level fill-check latch a 3 h fault (hold START+STOP 3 s to clear)</li>
-            </ul>
-          </div>
-
           <div class="flex-between">
             <span class="hint mono">Seq: <strong id="ovPumpSeq">--</strong> &bull; RSSI: <strong id="ovPumpRssi">--</strong> &bull; Up: <strong id="ovPumpUp">--</strong> &bull; 7d Rbt: <strong id="ovPumpRbt">--</strong></span>
             <button id="btnQuickRebootPump" class="btn btn-sm btn-rose">Reboot ESP-12F</button>
           </div>
+        </div>
+      </div>
+
+      <!-- Compact Full-System Overview Grid (Environment + All Nodes + Comms/Power) -->
+      <div class="grid grid-3 mt-16">
+        <!-- 1. Environment Summary -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--accent-emerald)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg>
+              Environment Summary
+            </div>
+            <span id="ovRainBadge" class="badge badge-neutral">Rain: --</span>
+          </div>
+          <div class="mini-stat-grid">
+            <div class="mini-stat"><div class="mini-stat-label">Ambient Temp</div><div id="ovAmbT" class="mini-stat-val mono">-- &deg;C</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Humidity / Dew</div><div id="ovAmbRh" class="mini-stat-val mono" style="font-size:14px;">--% / --&deg;C</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Pressure / Alt</div><div id="ovPress" class="mini-stat-val mono" style="font-size:14px;">-- hPa</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Extra DS18B20</div><div id="ovExtraDs" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
+          </div>
+          <div id="ovEnvFoot" class="hint mono">TDS 24h: -- &bull; Water 24h: --</div>
+        </div>
+
+        <!-- 2. Nodes Uptime, Health & Reboot -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--accent-cyan)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/></svg>
+              System Nodes
+            </div>
+            <span id="ovNodesChBadge" class="badge badge-neutral mono">Ch --</span>
+          </div>
+          <div class="table-wrap">
+            <table style="font-size:12px;">
+              <thead>
+                <tr><th>Node</th><th>State</th><th>Uptime</th><th>7d Rbt</th><th>RAM</th></tr>
+              </thead>
+              <tbody class="mono">
+                <tr><td><strong>ESP-07</strong></td><td id="ovEspSt">--</td><td id="ovEspUp">--</td><td id="ovEspRbt">--</td><td id="ovEspMem">--</td></tr>
+                <tr><td><strong>ESP-12F</strong></td><td id="ovPumpSt">--</td><td id="ovPumpUp2">--</td><td id="ovPumpRbt2">--</td><td id="ovPumpMem">--</td></tr>
+                <tr><td><strong>Leonardo</strong></td><td id="ovLeoSt">--</td><td id="ovLeoUp">--</td><td id="ovLeoRbt">--</td><td id="ovLeoMem">--</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 3. Comms, ESP-NOW & Power Summary -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--accent-blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+              Links, Power &amp; Telemetry
+            </div>
+            <span id="ovEspnowBadge" class="badge badge-neutral mono">EN: --</span>
+          </div>
+          <div class="mini-stat-grid">
+            <div class="mini-stat"><div class="mini-stat-label">ESP-07 RSSI / GW</div><div id="ovEspNet" class="mini-stat-val mono" style="font-size:13px;">--</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">ESP-NOW TX / RX</div><div id="ovEnStats" class="mini-stat-val mono" style="font-size:13px;">--</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Total Power / CPU</div><div id="ovPwrCpu" class="mini-stat-val mono" style="font-size:13px;">-- W / --&deg;C</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Streak (ON / OFF)</div><div id="ovStreak" class="mini-stat-val mono" style="font-size:13px;">0 / 0</div></div>
+          </div>
+          <div id="ovCommsFoot" class="hint mono">UART: -- &bull; Reset: ESP07 -- / ESP12F --</div>
         </div>
       </div>
 
@@ -1312,11 +1373,13 @@
           </div>
           <div class="mini-stat-grid">
             <div class="mini-stat"><div class="mini-stat-label">Host / IP</div><div id="espHostIp" class="hint mono" style="color:var(--text-primary); font-weight:600; margin-top:3px;">--</div></div>
-            <div class="mini-stat"><div class="mini-stat-label">Wi-Fi RSSI / GW Ping</div><div id="espRssi" class="mini-stat-val mono">-- dBm</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">RSSI / Ch / GW Ping</div><div id="espRssi" class="mini-stat-val mono" style="font-size:13px;">-- dBm</div></div>
             <div class="mini-stat"><div class="mini-stat-label">Uptime</div><div id="espUp" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
             <div class="mini-stat"><div class="mini-stat-label">7d Reboot In</div><div id="espRbt" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
             <div class="mini-stat"><div class="mini-stat-label">ADC (A0)</div><div id="espAdc" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
-            <div class="mini-stat"><div class="mini-stat-label">ESP-NOW Link / RTT</div><div id="espLink" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">ESP-NOW Link / OK / Fail</div><div id="espLink" class="mini-stat-val mono" style="font-size:13px;">--</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">UART RX (OK / Bad)</div><div id="espUart" class="mini-stat-val mono" style="font-size:13px;">-- / --</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Heap Frag / Reset</div><div id="espDiag" class="mini-stat-val mono" style="font-size:13px;">--% / --</div></div>
           </div>
           <div>
             <div class="flex-between hint mono"><span>DRAM (81,920 B)</span><span id="espMemText">--</span></div>
@@ -1352,11 +1415,13 @@
           </div>
           <div class="mini-stat-grid">
             <div class="mini-stat"><div class="mini-stat-label">Host / IP / MAC</div><div id="pumpHostIp" class="hint mono" style="color:var(--text-primary); font-weight:600; margin-top:3px;">--</div></div>
-            <div class="mini-stat"><div class="mini-stat-label">Wi-Fi RSSI / GW Ping</div><div id="pumpRssi2" class="mini-stat-val mono">-- dBm</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">RSSI / Ch / GW Ping</div><div id="pumpRssi2" class="mini-stat-val mono" style="font-size:13px;">-- dBm</div></div>
             <div class="mini-stat"><div class="mini-stat-label">Uptime / 7d Reboot</div><div id="pumpRbt" class="mini-stat-val mono" style="font-size:13px;">-- / --</div></div>
             <div class="mini-stat"><div class="mini-stat-label">ADC (A0 Mode Sw)</div><div id="pumpAdc" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
             <div class="mini-stat"><div class="mini-stat-label">RX (MQTT / EN / RTT / ACK)</div><div id="pumpRx" class="mini-stat-val mono" style="font-size:14px;">-- / -- / --</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">EN TX (OK/Fail) / Ign / Bad</div><div id="pumpEnDiag" class="mini-stat-val mono" style="font-size:13px;">--</div></div>
             <div class="mini-stat"><div class="mini-stat-label">Dup / Stale / Drop</div><div id="pumpDrops" class="mini-stat-val mono" style="font-size:14px;">-- / -- / --</div></div>
+            <div class="mini-stat"><div class="mini-stat-label">Frag / Reset / Streak</div><div id="pumpSysDiag" class="mini-stat-val mono" style="font-size:13px;">--</div></div>
             <div class="mini-stat"><div class="mini-stat-label">Sched Day / Slots / Rec</div><div id="pumpSched" class="mini-stat-val mono" style="font-size:13px;">--</div></div>
             <div class="mini-stat"><div class="mini-stat-label">Faults / Lockout</div><div id="pumpFaultStat" class="mini-stat-val mono" style="font-size:14px;">--</div></div>
           </div>
@@ -1714,6 +1779,12 @@
         if (d > 0) return `${d}d ${h}h ${m}m`;
         if (h > 0) return `${h}h ${m}m ${s}s`;
         return `${m}m ${s}s`;
+      }
+
+      function fmtRstReason(code) {
+        if (typeof code !== "number" || !Number.isFinite(code)) return "--";
+        const names = ["PWR", "HW_WDT", "EXCP", "SW_WDT", "SW_RST", "WAKE", "EXT_RST"];
+        return names[code] || `R${code}`;
       }
 
       function fmtEpoch(ep) {
@@ -2391,11 +2462,12 @@
         }
 
         const schedMask = typeof d.sched_mask === "number" ? d.sched_mask : 0;
+        const checkSvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
         ["07:00", "15:00", "21:00"].forEach((lbl, idx) => {
           const el = $(`schedSlot${idx}`);
           if (!el) return;
           const done = (schedMask & (1 << idx)) !== 0;
-          el.textContent = done ? `${lbl} ✓` : lbl;
+          el.innerHTML = done ? `${lbl} ${checkSvg}` : lbl;
           el.className = `badge mono ${done ? "badge-live" : "badge-neutral"}`;
         });
 
@@ -2412,15 +2484,19 @@
 
         // Sensors tab Pump Health card
         const macStr = d.mac || (state.pumpMac && state.pumpMac.mac) || "--";
+        const chTxt = typeof d.ch === "number" && d.ch > 0 ? `Ch ${d.ch}` : "Ch --";
         $("pumpHostIp").textContent = `${d.host || "--"} (${d.ip || "--"}) • ${macStr}`;
-        $("pumpRssi2").textContent = `${rssiTxt} / GW ${gwTxt}`;
+        $("pumpRssi2").textContent = `${rssiTxt} / ${chTxt} / ${gwTxt}`;
         $("pumpRbt").textContent = `${fmtUptime(d.up)} / ${fmtUptime(pumpRbtSec)}`;
         $("pumpAdc").textContent = typeof d.adc === "number" ? `${d.adc} / 1023 (${mode})` : "--";
         const mrx = typeof d.mrx === "number" ? d.mrx : d.mqtt_rx;
         const erx = typeof d.erx === "number" ? d.erx : d.en_rx;
         const pok = typeof d.pok === "number" ? d.pok : d.pub_ok;
         $("pumpRx").textContent = `${fmtInt(mrx)} / ${fmtInt(erx)} / ${enRttTxt} / ${enAck}`;
+        $("pumpEnDiag").textContent = `${fmtInt(d.en_ok)}/${fmtInt(d.en_fail)} / ${fmtInt(d.en_ign)} / ${fmtInt(d.en_bad)}`;
         $("pumpDrops").textContent = `${fmtInt(d.dup)} / ${fmtInt(d.stale)} / ${fmtInt(d.drop)}`;
+        const stk = Array.isArray(d.stk) ? `${d.stk[0]}/${d.stk[1]}` : "--";
+        $("pumpSysDiag").textContent = `${fmtInt(d.frag)}% / ${fmtRstReason(d.rst)} / ${stk}`;
         const doneSlots = [0, 1, 2].filter(i => (schedMask & (1 << i)) !== 0).length;
         $("pumpSched").textContent = `Day ${d.sched_day ?? 0} • ${doneSlots}/3 • ${d.rec ? "REC" : "OK"}`;
         $("pumpFaultStat").textContent = `${fmtInt(d.flt_cnt)} / ${hasFault ? fmtDurS(d.flt_rem) : "None"}`;
@@ -2432,9 +2508,16 @@
           const pct = Math.min(100, (used / total) * 100);
           $("pumpMemText").textContent = `${used.toLocaleString()} used / ${freeHeap.toLocaleString()} free`;
           $("pumpMemBar").style.width = `${pct.toFixed(1)}%`;
+          $("ovPumpMem").textContent = `${pct.toFixed(0)}%`;
         }
         $("pumpPubInfo").textContent = `Pub OK: ${fmtInt(pok)} • Up: ${fmtUptime(d.up)} • Clock: ${fmtEpoch(d.ep)}`;
         renderPumpIna(d.ina);
+
+        // Overview compact summary updates
+        $("ovPumpUp2").textContent = fmtUptime(d.up);
+        $("ovPumpRbt2").textContent = fmtUptime(pumpRbtSec);
+        $("ovStreak").textContent = Array.isArray(d.stk) ? `ON ${d.stk[0]}/2 • OFF ${d.stk[1]}/4` : "--";
+        renderOverviewLinksAndNodes();
       }
 
       function fmtEpochIst(ep) {
@@ -2541,22 +2624,48 @@
         const macStr = (state.waterMac && state.waterMac.mac) ? ` • ${state.waterMac.mac}` : "";
         const gwStr = (typeof d.gw_ms === "number" && Number.isFinite(d.gw_ms)) ? `${d.gw_ms.toFixed(1)} ms` : "-- ms";
         const enRttStr = (typeof d.en_rtt === "number" && Number.isFinite(d.en_rtt)) ? `${d.en_rtt.toFixed(1)} ms` : "-- ms";
+        const chStr = typeof d.ch === "number" && d.ch > 0 ? `Ch ${d.ch}` : "Ch --";
         $("espHostIp").textContent = `${d.host || "--"} (${d.ip || "--"})${macStr}`;
-        $("espRssi").textContent = `${typeof d.rssi === "number" ? `${d.rssi} dBm` : "-- dBm"} / GW ${gwStr}`;
+        $("espRssi").textContent = `${typeof d.rssi === "number" ? `${d.rssi} dBm` : "-- dBm"} / ${chStr} / ${gwStr}`;
         $("espUp").textContent = fmtUptime(d.up);
         const espRbtSec = typeof d.rbt === "number" ? d.rbt : (typeof d.up === "number" ? Math.max(0, 604800 - d.up) : null);
         $("espRbt").textContent = fmtUptime(espRbtSec);
         $("espAdc").textContent = typeof d.adc === "number" ? `${d.adc} / 1023` : "--";
-        $("espLink").textContent = d.el === 1 ? `Peer OK (${enRttStr})` : "Down / Uncfg";
+        $("espLink").textContent = `${d.el === 1 ? `OK (${enRttStr})` : "Down"} • ${fmtInt(d.en_ok)}/${fmtInt(d.en_fail)}`;
         $("espLink").style.color = d.el === 1 ? "var(--accent-emerald)" : "var(--text-secondary)";
+        $("espUart").textContent = `${fmtInt(d.leo_ok)} / ${fmtInt(d.leo_bad)}`;
+        $("espDiag").textContent = `${fmtInt(d.frag)}% / ${fmtRstReason(d.rst)}`;
 
         if (Array.isArray(d.mem) && d.mem.length === 2) {
           const used = d.mem[0], free = d.mem[1];
           const pct = Math.min(100, (used / 81920) * 100);
           $("espMemText").textContent = `${used.toLocaleString()} used / ${free.toLocaleString()} free`;
           $("espMemBar").style.width = `${pct.toFixed(1)}%`;
+          $("ovEspMem").textContent = `${pct.toFixed(0)}%`;
         }
         $("espEpText").textContent = `Clock: ${fmtEpoch(d.ep)}`;
+        $("ovEspUp").textContent = fmtUptime(d.up);
+        $("ovEspRbt").textContent = fmtUptime(espRbtSec);
+        $("ovEspNet").textContent = `${typeof d.rssi === "number" ? d.rssi : "--"} dBm / ${gwStr}`;
+        renderOverviewLinksAndNodes();
+      }
+
+      function renderOverviewLinksAndNodes() {
+        const e = state.esp8266.data;
+        const p = state.pump.data;
+        const eCh = e && typeof e.ch === "number" && e.ch > 0 ? e.ch : null;
+        const pCh = p && typeof p.ch === "number" && p.ch > 0 ? p.ch : null;
+        const chMatch = eCh !== null && pCh !== null && eCh === pCh;
+        $("ovNodesChBadge").textContent = `Ch ${eCh ?? "--"} / ${pCh ?? "--"}`;
+        $("ovNodesChBadge").className = `badge mono ${chMatch ? "badge-live" : (eCh && pCh) ? "badge-err" : "badge-neutral"}`;
+
+        const enOk = (e && e.el === 1) || (p && p.en_ack === 1);
+        const rtt = (e && typeof e.en_rtt === "number") ? `${e.en_rtt.toFixed(1)} ms`
+                  : (p && typeof p.en_rtt === "number") ? `${p.en_rtt.toFixed(1)} ms` : "--";
+        $("ovEspnowBadge").textContent = enOk ? `EN: OK (${rtt})` : "EN: DOWN";
+        $("ovEspnowBadge").className = `badge mono ${enOk ? "badge-live" : "badge-delayed"}`;
+        $("ovEnStats").textContent = `TX ${e ? fmtInt(e.en_ok) : "--"}/${e ? fmtInt(e.en_fail) : "--"} • RX ${p ? fmtInt((p.erx || 0) + (p.en_ign || 0)) : "--"}`;
+        $("ovCommsFoot").textContent = `UART: ${e ? fmtInt(e.leo_ok) : "--"} ok / ${e ? fmtInt(e.leo_bad) : "--"} bad • Reset: ${e ? fmtRstReason(e.rst) : "--"} / ${p ? fmtRstReason(p.rst) : "--"}`;
       }
 
       function renderLeonardo() {
@@ -2567,12 +2676,15 @@
         const tds = d.probes && Array.isArray(d.probes.tds) ? d.probes.tds : null;
         $("kpiTds").textContent = tds ? fmtInt(tds[0]) : "--";
         $("kpiTdsTuple").textContent = tds ? `Avg ${fmtInt(tds[1])} • Min ${fmtInt(tds[2])} • Max ${fmtInt(tds[3])}` : "Disabled / Out-of-range / Temp null";
+        $("ovTankTds").textContent = tds ? `${fmtInt(tds[0])} ppm` : "-- ppm";
         renderSparkline("sparkTds", state.sparks.tds, "#06b6d4");
 
         // 2. Water Temp
         const wt = d.ds18b20 && d.ds18b20.water && Array.isArray(d.ds18b20.water.t) ? d.ds18b20.water.t : null;
         $("kpiWaterT").textContent = wt ? fmtNum(wt[0], 2) : "--";
         $("kpiWaterTTuple").textContent = wt ? `Avg ${fmtNum(wt[1], 2)} • Min ${fmtNum(wt[2], 2)} • Max ${fmtNum(wt[3], 2)}` : "Sensor fault / unplugged";
+        $("ovTankWaterT").textContent = wt ? `${fmtNum(wt[0], 2)} °C` : "-- °C";
+        $("ovEnvFoot").textContent = `TDS 24h: ${tds ? `${fmtInt(tds[2])}–${fmtInt(tds[3])}` : "--"} ppm • Water: ${wt ? `${fmtNum(wt[2], 1)}–${fmtNum(wt[3], 1)}` : "--"} °C`;
         renderSparkline("sparkWaterT", state.sparks.waterT, "#3b82f6");
 
         // Update TDS Cal live precondition hints
@@ -2588,13 +2700,16 @@
         $("kpiAmbRh").textContent = shtRh ? fmtNum(shtRh[0], 1) : "--";
         $("kpiAmbTTuple").textContent = shtT ? `Avg ${fmtNum(shtT[1], 2)} • Min ${fmtNum(shtT[2], 2)} • Max ${fmtNum(shtT[3], 2)} °C` : "Avg -- • Min -- • Max --";
         $("kpiAmbRhTuple").textContent = shtRh ? `Avg ${fmtNum(shtRh[1], 1)} • Min ${fmtNum(shtRh[2], 1)} • Max ${fmtNum(shtRh[3], 1)} %` : "Avg -- • Min -- • Max --";
+        $("ovAmbT").textContent = shtT ? `${fmtNum(shtT[0], 2)} °C` : "-- °C";
         if (!shtT || !shtRh) {
           $("kpiAmbNote").textContent = "Fault / 20s Heater Cooldown";
           $("kpiDewBadge").textContent = "Dew --";
+          $("ovAmbRh").textContent = "--% / --°C";
         } else {
           const dp = magnusDewPoint(shtT[0], shtRh[0]);
           $("kpiDewBadge").textContent = dp !== null ? `Dew ${dp.toFixed(1)}°C` : "Dew --";
           $("kpiAmbNote").textContent = `24h Rolling Window • Dew Point ${dp !== null ? dp.toFixed(1) + " °C" : "--"}`;
+          $("ovAmbRh").textContent = `${fmtNum(shtRh[0], 1)}% / ${dp !== null ? dp.toFixed(1) : "--"}°C`;
         }
         renderSparkline("sparkAmb", state.sparks.ambT, "#10b981");
         renderSparkline("sparkAmbRh", state.sparks.ambRh, "#06b6d4", 0, 100);
@@ -2609,6 +2724,7 @@
         $("envBmpAltTuple").textContent = bmpA ? `Avg ${fmtNum(bmpA[1], 1)} • Min ${fmtNum(bmpA[2], 1)} • Max ${fmtNum(bmpA[3], 1)} m` : "Avg -- • Min -- • Max --";
         $("envBmpTLive").textContent = bmpT ? `${fmtNum(bmpT[0], 2)} °C` : "-- °C";
         $("envBmpTTuple").textContent = bmpT ? `Avg ${fmtNum(bmpT[1], 2)} • Min ${fmtNum(bmpT[2], 2)} • Max ${fmtNum(bmpT[3], 2)} °C` : "Avg -- • Min -- • Max --";
+        $("ovPress").textContent = bmpP ? `${fmtNum(bmpP[0], 1)} hPa / ${bmpA ? fmtNum(bmpA[0], 0) : "--"}m` : "-- hPa";
         renderSparkline("sparkPress", state.sparks.press, "#8b5cf6");
 
         const rainAdc = d.rain && typeof d.rain.adc === "number" ? d.rain.adc : null;
@@ -2618,11 +2734,14 @@
           const isWet = rainAdc < 850;
           $("kpiRainBadge").textContent = isWet ? `WET (${wetPct.toFixed(0)}%)` : "DRY";
           $("kpiRainBadge").className = `badge ${isWet ? "badge-blue" : "badge-neutral"}`;
+          $("ovRainBadge").textContent = isWet ? `WET (${wetPct.toFixed(0)}%)` : "DRY";
+          $("ovRainBadge").className = `badge ${isWet ? "badge-blue" : "badge-neutral"}`;
           $("sensRainLive").textContent = `${rainAdc} ADC / ${fmtNum(rainV, 3)} V`;
           $("sensRainBar").style.width = `${wetPct.toFixed(1)}%`;
           $("sensRainLabel").textContent = `Moisture intensity: ${wetPct.toFixed(0)}% (Dry ≈ 1023)`;
         } else {
           $("kpiRainBadge").textContent = "Rain: null";
+          $("ovRainBadge").textContent = "Rain: --";
           $("sensRainLive").textContent = "null";
           $("sensRainBar").style.width = "0%";
         }
@@ -2686,10 +2805,12 @@
           `);
 
           // Dynamic 16-hex ROM keys
+          const extraTemps = [];
           for (const k of keys) {
             if (!/^[0-9a-f]{16}$/.test(k)) continue;
             count++;
             const tArr = d.ds18b20[k] && Array.isArray(d.ds18b20[k].t) ? d.ds18b20[k].t : null;
+            if (tArr) extraTemps.push(`${fmtNum(tArr[0], 1)}°C`);
             rows.push(`
               <tr>
                 <td>${escapeHtml(k)}</td>
@@ -2701,14 +2822,17 @@
           }
           $("dsCountBadge").textContent = `${count} sensor${count === 1 ? "" : "s"}`;
           $("tbodyDs18b20").innerHTML = rows.join("");
+          $("ovExtraDs").textContent = extraTemps.length ? extraTemps.join(", ") : "None";
         }
 
         // 8. INA3221 Rails
+        let totalW = 0, hasW = false;
         if (d.ina3221) {
           const rails = ["24v", "5v", "3.3v"];
           $("tbodyIna").innerHTML = rails.map(rk => {
             const r = d.ina3221[rk];
             if (!r) return `<tr><td><strong>${rk.toUpperCase()}</strong></td><td colspan="4" style="color:var(--accent-rose);">null (Rail / Chip Fault)</td></tr>`;
+            if (typeof r.w === "number" && Number.isFinite(r.w)) { totalW += Math.abs(r.w); hasW = true; }
             return `
               <tr>
                 <td><strong>${rk.toUpperCase()}</strong></td>
@@ -2725,14 +2849,18 @@
         const cpu = Array.isArray(d.cpu) ? d.cpu : null;
         $("leoCpu").textContent = cpu ? `${fmtInt(cpu[0])} °C` : "-- °C";
         $("leoCpuTuple").textContent = cpu ? `CPU 24h: Avg ${fmtInt(cpu[1])}°C • Min ${fmtInt(cpu[2])}°C • Max ${fmtInt(cpu[3])}°C` : "CPU 24h: --";
+        $("ovPwrCpu").textContent = `${hasW ? totalW.toFixed(2) : "--"} W / ${cpu ? fmtInt(cpu[0]) : "--"}°C`;
         $("leoUp").textContent = fmtUptime(d.up);
         $("leoRbt").textContent = fmtUptime(d.rbt);
         $("leoEp").textContent = fmtEpoch(d.ep);
+        $("ovLeoUp").textContent = fmtUptime(d.up);
+        $("ovLeoRbt").textContent = fmtUptime(d.rbt);
         if (Array.isArray(d.mem) && d.mem.length === 2) {
           const used = d.mem[0], free = d.mem[1];
           const pct = Math.min(100, (used / 2560) * 100);
           $("leoMemText").textContent = `${used} used / ${free} free`;
           $("leoMemBar").style.width = `${pct.toFixed(1)}%`;
+          $("ovLeoMem").textContent = `${pct.toFixed(0)}%`;
         }
       }
 
@@ -2771,6 +2899,12 @@
         applyBadge("badgePump", "dotPump", sPump);
         applyBadge("badgePump2", null, sPump);
 
+        const setOvSt = (id, st) => {
+          if ($(id)) $(id).innerHTML = `<span class="badge badge-${st.cls}" style="font-size:10px;">${st.text}</span>`;
+        };
+        setOvSt("ovEspSt", sEsp);
+        setOvSt("ovPumpSt", sPump);
+        setOvSt("ovLeoSt", sLeo);
         $("watlvlAge").textContent = sWat.age;
         $("pumpAge").textContent = sPump.age;
       }
